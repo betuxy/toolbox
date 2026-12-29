@@ -28,6 +28,15 @@ p, err = parse_nginx_log(line, "combined")
 if err == null {
   . = merge(., p)
   .client_ip = del(.client)
+
+  # parse_nginx_log returns the request line as one string: "GET /path HTTP/1.1"
+  r, err = parse_regex(string(.request) ?? "", r'^(?P<method>[A-Z]+) (?P<path>\S+)(?: (?P<protocol>\S+))?$')
+  if err == null {
+    .method = r.method
+    .path   = r.path
+    if r.protocol != null { .protocol = r.protocol }
+    del(.request)
+  }
 }
 
 if vhost != "" {
