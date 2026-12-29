@@ -6,6 +6,14 @@
     _verify_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/rendered/"
     _verify_tofu: "{{ lookup('ansible.builtin.pipe', 'command -v tofu || true') }}"
   tasks:
+    - name: Assert OpenTofu is installed on the machine running Molecule
+      ansible.builtin.assert:
+        that: _verify_tofu | length > 0
+        fail_msg: >-
+          tofu was not found in PATH. The test needs it to validate the rendered
+          files, see https://opentofu.org/docs/intro/install/
+        quiet: true
+
     - name: Find rendered files
       ansible.builtin.find:
         paths: /opt/terraform
@@ -53,4 +61,3 @@
         - tofu validate
       delegate_to: localhost
       changed_when: false
-      when: _verify_tofu | length > 0
