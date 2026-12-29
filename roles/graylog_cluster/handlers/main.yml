@@ -1,0 +1,9 @@
+---
+# =============================================================================
+# handlers/main.yml
+# -----------------------------------------------------------------------------
+# Intentionally empty. Restarts cannot wait for the end of the play: the
+# MongoDB bootstrap and the cluster checks (04-bootstrap.yml) need the new
+# configuration running. 03-service.yml derives restarts from the registered
+# results of 02-configure.yml instead.
+# =============================================================================

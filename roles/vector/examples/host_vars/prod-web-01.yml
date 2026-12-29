@@ -1,0 +1,36 @@
+---
+# host_vars/prod-web-01.yml
+# This host additionally has a shop worker and no TYPO3.
+vector_presets_additional:
+  # Disable: typo3 comes from the group
+  - name: typo3
+    enabled: false
+
+  # Add: custom preset, fully defined here
+  - name: shop_worker
+    description: Shop worker (JSON lines)
+    groups: [www-data]             # worker logs are owned by www-data
+    sources:
+      shop_worker_in:
+        type: file
+        include: [/var/www/shop/var/log/worker*.log]
+    vrl: |
+      # Parse JSON; if it works, take all fields into the event.
+      parsed, err = parse_json(.message)
+      if err == null && is_object(parsed) {
+        . = merge(., object!(parsed))
+      }
+      .service  = "shop-worker"
+      .log_type = "app"
+      .preset   = "shop_worker"
+      # Own Graylog stream: stream rule  stream == shop
+      .stream   = "shop"
+
+# Custom event rule for the shop worker (checked before the built-in rules)
+vector_tag_rules_additional:
+  - name: shop_payment_failed
+    services: [shop-worker]
+    regex: 'payment failed for order (?P<order_id>\d+)'
+    event: shop_payment_failed
+    category: app
+    level: 3

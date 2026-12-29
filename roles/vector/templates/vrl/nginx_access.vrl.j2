@@ -1,0 +1,49 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: nginx_access), vector_healthcheck_paths
+{#
+  Maintainer notes (not rendered):
+  nginx_access.vrl
+  Understands:
+    combined   nginx default
+    vector     RECOMMENDED - combined + host + response time (seconds):
+      log_format vector '$remote_addr - $remote_user [$time_local] "$request" '
+                        '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                        '$host $request_time';
+      access_log /var/log/nginx/access.log vector;
+#}
+
+line = string(.message) ?? ""
+vhost = ""
+dur = ""
+
+e, err = parse_regex(line, r'^(?P<rest>.*") (?P<vhost>\S+) (?P<sec>[0-9.]+)$')
+if err == null {
+  vhost = string(e.vhost) ?? ""
+  dur = string(e.sec) ?? ""
+  line = string(e.rest) ?? line
+}
+
+p, err = parse_nginx_log(line, "combined")
+if err == null {
+  . = merge(., p)
+  .client_ip = del(.client)
+}
+
+if vhost != "" {
+  .vhost = vhost
+  .site  = vhost
+}
+if dur != "" {
+  .duration_ms = round((to_float(dur) ?? 0.0) * 1000.0, precision: 1)
+}
+
+health = {{ vector_healthcheck_paths | to_json(ensure_ascii=False) }}
+path_only = string(split(string(.path) ?? "", "?")[0]) ?? ""
+if includes(health, path_only) {
+  abort
+}
+
+.service  = "nginx"
+.log_type = "access"
+.preset   = "nginx_access"

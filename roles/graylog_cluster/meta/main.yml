@@ -1,0 +1,23 @@
+---
+galaxy_info:
+  role_name: graylog_cluster
+  namespace: betuxy
+  author: betuxy
+  description: >-
+    Graylog cluster (Graylog server, Graylog Data Node, MongoDB replica set) in
+    rootless Podman, every resource a Quadlet file, pasta networking
+  license: MIT-0
+  # Tested with ansible-core 2.20 (requirements.txt)
+  min_ansible_version: "2.20"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags:
+    - graylog
+    - logging
+    - podman
+    - quadlet
+    - mongodb
+
+dependencies: []

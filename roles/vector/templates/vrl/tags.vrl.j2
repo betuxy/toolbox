@@ -1,0 +1,263 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_tag_rules* (custom event rules, checked before the built-in ones)
+{#
+  Maintainer notes (not rendered):
+  tags.vrl  -  fields for quick manual searching in Graylog
+  Runs for EVERY event, after the preset and BEFORE enrich:
+    preset_* -> tag (this file) -> enrich -> graylog
+  (before enrich, so a client_ip found here is still truncated there)
+
+  Sets on every event:
+    severity  text level, uniform across all sources:
+              emerg alert crit error warning notice info debug
+    level     the same as a number 0..7 (GELF requires a number; the sink
+              would drop text)
+    category  security | web | database | mail | system | app
+  Sets when a rule matches:
+    event     e.g. ssh_login_failed, f2b_ban, oom_kill, php_fatal ...
+    + fields from the rule, e.g. user, client_ip, jail, target_user
+  For access logs:
+    status_class  2xx | 3xx | 4xx | 5xx
+
+  Why no list "tags: a,b,c"? Graylog stores extra fields as "keyword"
+  (not split into words): tags:ssh would not find "security,ssh".
+  One value per field is exactly searchable:
+    category:security AND event:ssh_login_failed
+    event:f2b_ban AND jail:sshd
+    severity:(error OR crit) AND env:prod
+
+  Custom presets may set event / category themselves; those values are kept.
+#}
+
+msg = string(.message) ?? ""
+svc = string(.service) ?? ""
+lt  = string(.log_type) ?? ""
+
+# Same services, different names -> one name, so the rules match.
+#   MariaDB via the journal (Debian default): SYSLOG_IDENTIFIER = mariadbd
+#   OpenVPN legacy (openvpn@.service, --daemon ovpn-<name>): ovpn-<name>
+if includes(["mariadbd", "mysqld"], svc) {
+  svc = "mariadb"
+  .service = svc
+} else if starts_with(svc, "ovpn-") {
+  svc = "openvpn"
+  .service = svc
+}
+
+# --- 0. Parse JSON logs automatically ------------------------------------------
+# Node (pino, winston, bunyan), PHP Monolog, Go ... often write one JSON
+# line per event - whether in a container, via systemd or into a file.
+# If .message is a JSON object, its fields become Graylog fields.
+#   msg / message  -> .message (readable text)
+#   level          -> becomes severity below (including pino numbers 10..60)
+# The JSON must NOT overwrite fields the pipeline sets itself.
+if starts_with(msg, "{") {
+  j, err = parse_json(msg)
+  if err == null && is_object(j) {
+    jo = object!(j)
+    text = get(jo, ["msg"]) ?? null
+    if !is_string(text) { text = get(jo, ["message"]) ?? null }
+    reserved = ["message", "msg", "host", "env", "role", "customer", "site", "service",
+                "preset", "log_type", "category", "event", "stream", "timestamp"]
+    . = merge(., filter(jo) -> |k, _v| { !includes(reserved, k) })
+    if is_string(text) {
+      .message = text
+      msg = string!(text)
+    }
+    # JSON logs come from applications, even when they run via systemd.
+    if lt == "system" {
+      .log_type = "app"
+      lt = "app"
+    }
+  }
+}
+
+# --- 1. Event rules -------------------------------------------------------------
+# The FIRST matching rule wins -> specific before general.
+#   svc   : list of .service values the rule applies to ("*" = all)
+#   re    : regex; named groups (?P<field>...) become fields in the event
+#   event : value for .event
+#   cat   : value for .category
+#           (write a single quote in the regex as \x27)
+#   lvl   : minimum level (0 = emerg ... 7 = debug); can only raise the
+#           severity, never lower it
+# New rule = new line.
+rules = [
+{% for r in _vector_tag_rules %}
+  # vector_tag_rules: {{ r.name }}
+  {"svc": {{ r.services | to_json }}, "re": r'{{ r.regex }}', "event": {{ r.event | to_json }}, "cat": {{ r.category | to_json }}, "lvl": {{ r.level | default(6) | int }}},
+{% endfor %}
+  # SSH
+  {"svc": ["sshd"], "re": r'^Accepted (?P<ssh_method>\S+) for (?P<user>\S+) from (?P<client_ip>\S+)', "event": "ssh_login_success", "cat": "security", "lvl": 6},
+  {"svc": ["sshd"], "re": r'^Failed \S+ for (?:invalid user )?(?P<user>\S+) from (?P<client_ip>\S+)', "event": "ssh_login_failed", "cat": "security", "lvl": 4},
+  {"svc": ["sshd"], "re": r'^Invalid user (?P<user>\S*) from (?P<client_ip>\S+)', "event": "ssh_invalid_user", "cat": "security", "lvl": 4},
+  {"svc": ["sshd"], "re": r'maximum authentication attempts exceeded for (?:invalid user )?(?P<user>\S+) from (?P<client_ip>\S+)', "event": "ssh_max_auth", "cat": "security", "lvl": 4},
+
+  # sudo / su / login  (failed attempt BEFORE "command", because both contain COMMAND=)
+  {"svc": ["sudo"], "re": r'^\s*(?P<user>\S+) : .*incorrect password attempt', "event": "sudo_auth_failed", "cat": "security", "lvl": 4},
+  {"svc": ["sudo"], "re": r'authentication failure;.* ruser=(?P<user>\S*)', "event": "sudo_auth_failed", "cat": "security", "lvl": 4},
+  {"svc": ["sudo"], "re": r'^\s*(?P<user>\S+) : .*?USER=(?P<target_user>\S+) ; COMMAND=(?P<sudo_command>.*)$', "event": "sudo_command", "cat": "security", "lvl": 5},
+  {"svc": ["su"], "re": r'session opened for user (?P<target_user>[^\s(]+).* by (?P<user>[^\s(]*)', "event": "su_session", "cat": "security", "lvl": 5},
+  {"svc": ["systemd-logind"], "re": r'^New session (?P<session_id>\S+) of user (?P<user>\S+)', "event": "login_session", "cat": "security", "lvl": 6},
+
+  # fail2ban  (journal: fail2ban-server, own preset: fail2ban)
+  {"svc": ["fail2ban-server", "fail2ban"], "re": r'\[(?P<jail>[^\]]+)\]\s+Ban (?P<client_ip>\S+)', "event": "f2b_ban", "cat": "security", "lvl": 4},
+  {"svc": ["fail2ban-server", "fail2ban"], "re": r'\[(?P<jail>[^\]]+)\]\s+Unban (?P<client_ip>\S+)', "event": "f2b_unban", "cat": "security", "lvl": 5},
+  {"svc": ["fail2ban-server", "fail2ban"], "re": r'\[(?P<jail>[^\]]+)\]\s+Found (?P<client_ip>\S+)', "event": "f2b_found", "cat": "security", "lvl": 5},
+
+  # Mail (postfix via the journal). Recipient only as DOMAIN (GDPR).
+  # Tracing a mail: mail_queue_id is the same on all lines of one mail.
+  {"svc": ["postfix/smtpd", "postfix/submission/smtpd"], "re": r'\[(?P<client_ip>[0-9a-fA-F.:]+)\]: SASL \S+ authentication failed', "event": "mail_auth_failed", "cat": "security", "lvl": 4},
+  {"svc": ["postfix/smtpd"], "re": r'NOQUEUE: reject: RCPT from \S+\[(?P<client_ip>[0-9a-fA-F.:]+)\]: (?P<mail_dsn>\d{3})', "event": "mail_rejected", "cat": "mail", "lvl": 5},
+  {"svc": ["postfix/smtp", "postfix/local", "postfix/lmtp", "postfix/virtual", "postfix/pipe"], "re": r'^(?P<mail_queue_id>\w+): to=<[^@>]*@(?P<mail_to_domain>[^>]+)>.*? dsn=(?P<mail_dsn>[\d.]+), status=bounced', "event": "mail_bounced", "cat": "mail", "lvl": 3},
+  {"svc": ["postfix/smtp", "postfix/local", "postfix/lmtp", "postfix/virtual", "postfix/pipe"], "re": r'^(?P<mail_queue_id>\w+): to=<[^@>]*@(?P<mail_to_domain>[^>]+)>.*? dsn=(?P<mail_dsn>[\d.]+), status=deferred', "event": "mail_deferred", "cat": "mail", "lvl": 4},
+  {"svc": ["postfix/smtp", "postfix/local", "postfix/lmtp", "postfix/virtual", "postfix/pipe"], "re": r'^(?P<mail_queue_id>\w+): to=<[^@>]*@(?P<mail_to_domain>[^>]+)>.*? dsn=(?P<mail_dsn>[\d.]+), status=sent', "event": "mail_sent", "cat": "mail", "lvl": 6},
+
+  # Certificates (certbot runs via a systemd timer -> journal)
+  {"svc": ["certbot"], "re": r'Failed to renew certificate (?P<cert_name>\S+)', "event": "cert_renew_failed", "cat": "web", "lvl": 3},
+  {"svc": ["certbot"], "re": r'renewals? failed', "event": "cert_renew_failed", "cat": "web", "lvl": 3},
+  {"svc": ["certbot"], "re": r'(?:all renewals succeeded|have been renewed)', "event": "cert_renewed", "cat": "web", "lvl": 5},
+
+  # Backups: systemd units whose name starts with backup / restic / borg
+  # (convention: backup-<what>.service). BEFORE unit_failed, so it is more specific.
+  # Alert "backup missing": event:backup_success, count() < 1 in 26 h per host.
+  {"svc": ["systemd"], "re": r'^(?P<unit_name>(?:backup|restic|borg)[^\s:]*\.service): Failed with result', "event": "backup_failed", "cat": "system", "lvl": 3},
+  {"svc": ["systemd"], "re": r'^(?P<unit_name>(?:backup|restic|borg)[^\s:]*\.service): Deactivated successfully', "event": "backup_success", "cat": "system", "lvl": 6},
+
+  # Database
+  {"svc": ["mariadb"], "re": r'Access denied for user \x27(?P<user>[^\x27]*)\x27@\x27(?P<db_client_host>[^\x27]*)\x27', "event": "db_access_denied", "cat": "security", "lvl": 4},
+  {"svc": ["mariadb"], "re": r'WSREP: .*non-[Pp]rimary', "event": "galera_non_primary", "cat": "database", "lvl": 2},
+  {"svc": ["mariadb"], "re": r'WSREP: Shifting (?P<galera_from>\S+) -> (?P<galera_to>[A-Z]+)', "event": "galera_state_change", "cat": "database", "lvl": 5},
+  {"svc": ["mariadb"], "re": r'Aborted connection', "event": "db_aborted_connection", "cat": "database", "lvl": 5},
+
+  # Load balancer (haproxy preset or journal)
+  {"svc": ["haproxy"], "re": r'Server (?P<backend>[^/\s]+)/(?P<server>\S+) is DOWN', "event": "lb_backend_down", "cat": "web", "lvl": 3},
+  {"svc": ["haproxy"], "re": r'Server (?P<backend>[^/\s]+)/(?P<server>\S+) is UP', "event": "lb_backend_up", "cat": "web", "lvl": 5},
+  {"svc": ["haproxy"], "re": r'backend (?P<backend>\S+) has no server available', "event": "lb_no_backend", "cat": "web", "lvl": 1},
+
+  # VPN (OpenVPN via the journal). User = certificate CN.
+  {"svc": ["openvpn"], "re": r'^(?:\S+/)?(?P<client_ip>[0-9a-fA-F.:]+?):\d+ \[(?P<user>[^\]]+)\] Peer Connection Initiated', "event": "vpn_connect", "cat": "security", "lvl": 5},
+  {"svc": ["openvpn"], "re": r'^(?P<user>[^/\s]+)/(?P<client_ip>[0-9a-fA-F.:]+?):\d+ SIG\w+\[soft,(?P<vpn_reason>[^\]]+)\] received, client-instance exiting', "event": "vpn_disconnect", "cat": "security", "lvl": 6},
+  {"svc": ["openvpn"], "re": r'^(?:\S+/)?(?P<client_ip>[0-9a-fA-F.:]+?):\d+ .*(?:Auth Username/Password verification failed|AUTH_FAILED)', "event": "vpn_auth_failed", "cat": "security", "lvl": 4},
+  {"svc": ["openvpn"], "re": r'^(?:\S+/)?(?P<client_ip>[0-9a-fA-F.:]+?):\d+ .*(?:TLS Error: TLS handshake failed|VERIFY ERROR)', "event": "vpn_tls_failed", "cat": "security", "lvl": 4},
+
+  # Redis
+  {"svc": ["redis"], "re": r'(?:Background saving error|Can.t save in background|Write error saving DB|Failed opening the temp RDB file|MISCONF)', "event": "redis_save_failed", "cat": "database", "lvl": 3},
+  {"svc": ["redis"], "re": r'Connection with (?:master|primary) lost', "event": "redis_replication_lost", "cat": "database", "lvl": 4},
+
+  # GlusterFS
+  {"svc": ["glusterfs"], "re": r'Peer <(?P<gluster_peer>[^>]+)>.*has disconnected from glusterd', "event": "gluster_peer_disconnected", "cat": "system", "lvl": 4},
+  {"svc": ["glusterfs"], "re": r'disconnected from (?P<gluster_brick>\S+?)\.? Client process will keep trying', "event": "gluster_brick_disconnected", "cat": "system", "lvl": 4},
+  {"svc": ["glusterfs"], "re": r'(?i)split-brain', "event": "gluster_split_brain", "cat": "system", "lvl": 2},
+  {"svc": ["glusterfs"], "re": r'(?i)(?:server quorum lost|quorum is not met)', "event": "gluster_quorum_lost", "cat": "system", "lvl": 2},
+
+  # Icinga 2
+  {"svc": ["icinga2"], "re": r'Notification command for object \x27(?P<icinga_object>[^\x27]+)\x27.* terminated with exit code (?P<exit_code>\d+)', "event": "icinga_notification_failed", "cat": "system", "lvl": 3},
+  {"svc": ["icinga2"], "re": r'Check command for object \x27(?P<icinga_object>[^\x27]+)\x27.* terminated with exit code (?P<exit_code>\d+)', "event": "icinga_plugin_error", "cat": "system", "lvl": 4},
+  {"svc": ["icinga2"], "re": r'^Error: ', "event": "icinga_config_error", "cat": "system", "lvl": 2},
+  {"svc": ["icinga2"], "re": r'(?:Received request to shut down|Got reload command|Reload requested)', "event": "icinga_reload", "cat": "system", "lvl": 5},
+
+  # Vector itself: log file not readable -> these logs are missing in Graylog!
+  # (permissions, see README "Pitfalls"). Alert: event:vector_file_unreadable
+  {"svc": ["vector"], "re": r'Failed reading file.*?file=(?P<unreadable_file>\S+)', "event": "vector_file_unreadable", "cat": "system", "lvl": 3},
+
+  # Web / PHP
+  {"svc": ["apache", "php-fpm"], "re": r'PHP Fatal error', "event": "php_fatal", "cat": "web", "lvl": 3},
+  {"svc": ["php-fpm"], "re": r'server reached (?:pm\.)?max_children', "event": "fpm_max_children", "cat": "web", "lvl": 4},
+
+  # System
+  {"svc": ["kernel"], "re": r'Out of memory: Killed process (?P<pid>\d+) \((?P<process>[^)]+)\)', "event": "oom_kill", "cat": "system", "lvl": 2},
+  {"svc": ["kernel"], "re": r'(?P<process>[^\s\[]+)\[(?P<pid>\d+)\]: segfault at', "event": "segfault", "cat": "system", "lvl": 3},
+  {"svc": ["systemd"], "re": r'^(?P<unit_name>\S+): Failed with result \x27(?P<result>[^\x27]+)\x27', "event": "unit_failed", "cat": "system", "lvl": 3},
+  {"svc": ["*"], "re": r'No space left on device', "event": "disk_full", "cat": "system", "lvl": 2}
+]
+
+rule_lvl = 7
+for_each(rules) -> |_i, r| {
+  if !exists(.event) && (includes(r.svc, svc) || includes(r.svc, "*")) {
+    p, err = parse_regex(msg, r.re)
+    if err == null {
+      . = merge(., p)
+      .event = r.event
+      if !exists(.category) { .category = r.cat }
+      rule_lvl = r.lvl
+    }
+  }
+}
+
+# postfix/smtp, postfix/qmgr ... -> service=postfix, component=smtp ...
+# (after the rules, which work with the full name)
+if starts_with(svc, "postfix/") {
+  .component = replace(svc, "postfix/", "")
+  .service = "postfix"
+  if !exists(.category) { .category = "mail" }
+}
+
+# Log-type-based events
+if !exists(.event) && lt == "slowquery" {
+  .event = "slow_query"
+}
+
+# --- 2. Normalize the level ------------------------------------------------------
+names = ["emerg", "alert", "crit", "error", "warning", "notice", "info", "debug"]
+words = {
+  "emerg": 0, "emergency": 0, "panic": 0, "alert": 1,
+  "crit": 2, "critical": 2, "fatal": 2,
+  "err": 3, "error": 3,
+  "warn": 4, "warning": 4,
+  "notice": 5, "note": 5,
+  "info": 6, "information": 6, "informational": 6,
+  "debug": 7, "trace": 7
+}
+
+lvl = 6
+if is_integer(.level) && int!(.level) > 7 {
+  # pino / bunyan: 10 trace, 20 debug, 30 info, 40 warn, 50 error, 60 fatal
+  n = int!(.level)
+  lvl = if n >= 60 { 2 } else if n >= 50 { 3 } else if n >= 40 { 4 } else if n >= 30 { 6 } else { 7 }
+} else if is_integer(.level) {
+  # journald / podman: PRIORITY already a number
+  lvl = int!(.level)
+} else {
+  # Text level from the preset or from JSON logs of custom presets
+  txt = string(.level) ?? string(.severity) ?? string(.php_level) ?? string(.typo3_level) ?? ""
+  if txt == "" {
+    # MariaDB: "[Note]" / "[Warning]" / "[ERROR]"; Apache-Error: "[php:error]"
+    p, err = parse_regex(msg, r'\[(?:[a-z_]+:)?(?P<l>Note|Warning|ERROR|[a-z]+)\]')
+    if err == null { txt = string(p.l) ?? "" }
+  }
+  v = get(words, [downcase(txt)]) ?? null
+  if is_integer(v) { lvl = int!(v) }
+}
+
+# Access logs: the status code determines the level
+if is_integer(.status) {
+  st = int!(.status)
+  .status_class = slice!(to_string(st), 0, 1) + "xx"
+  if st >= 500 { lvl = 3 } else if st >= 400 { lvl = 5 }
+}
+if lt == "slowquery" && lvl > 4 { lvl = 4 }
+
+# Rule level can only raise severity
+if rule_lvl < lvl { lvl = rule_lvl }
+if lvl < 0 { lvl = 0 }
+if lvl > 7 { lvl = 7 }
+
+.level    = lvl
+.severity = get(names, [lvl]) ?? "info"
+
+# --- 3. Category (if no rule / preset has set it) ------------------------------
+if !exists(.category) {
+  .category = if lt == "audit" {
+    "security"
+  } else if lt == "access" || includes(["apache", "nginx", "php-fpm", "typo3", "haproxy"], svc) {
+    "web"
+  } else if lt == "slowquery" || includes(["mariadb", "redis"], svc) {
+    "database"
+  } else if lt == "app" {
+    "app"
+  } else {
+    "system"
+  }
+}

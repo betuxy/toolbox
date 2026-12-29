@@ -1,0 +1,19 @@
+---
+# "ansible-lint" in the collection root checks the whole collection.
+exclude_paths:
+  - .ansible/
+  - ansible-venv/
+
+skip_list:
+  # Internal variables start with an underscore, and the public variables of
+  # graylog_setup start with graylog_ / pki_.
+  - var-naming[no-role-prefix]
+  # The rule only knows older ansible-core releases than the one we require.
+  - meta-runtime[unsupported-version]
+
+warn_list:
+  - args[module]                 # Proxmox lab: credentials come from module_defaults
+  - command-instead-of-module
+  - run-once[task]
+  - yaml[commas]                 # aligned one-line entries (alerts, index sets)
+  - yaml[line-length]

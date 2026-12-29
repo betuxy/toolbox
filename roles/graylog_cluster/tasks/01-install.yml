@@ -1,0 +1,150 @@
+---
+# =============================================================================
+# 01-install.yml  -  packages, kernel parameters, unprivileged user, linger
+# (runs as root)
+# =============================================================================
+
+- name: 01-install | Install Podman and rootless prerequisites
+  ansible.builtin.apt:
+    name: "{{ _graylog_cluster_packages }}"
+    update_cache: true
+    cache_valid_time: 3600
+
+# OpenSearch refuses to start in production mode with less (bootstrap check).
+# Not namespaced - must be set on the host itself.
+- name: 01-install | Set vm.max_map_count for OpenSearch
+  ansible.posix.sysctl:
+    name: vm.max_map_count
+    value: "{{ graylog_cluster_vm_max_map_count }}"
+    sysctl_file: /etc/sysctl.d/90-graylog-cluster.conf
+    sysctl_set: true
+  when: graylog_cluster_manage_sysctl | bool
+
+# Rootless pasta binds the published ports on the host as user graylog.
+- name: 01-install | Allow unprivileged ports for inputs below 1024
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_unprivileged_port_start
+    value: "{{ graylog_cluster_unprivileged_port_start }}"
+    sysctl_file: /etc/sysctl.d/90-graylog-cluster.conf
+    sysctl_set: true
+  when:
+    - graylog_cluster_manage_sysctl | bool
+    - graylog_cluster_unprivileged_port_start | string | length > 0
+
+# useradd -m creates only the last path component of the home directory.
+- name: 01-install | Create parent directory of the home directory
+  ansible.builtin.file:
+    path: "{{ graylog_cluster_user_home | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Regular (non-system) user on purpose: useradd then allocates a subordinate
+# UID/GID range in /etc/subuid and /etc/subgid automatically.
+- name: 01-install | Create user {{ graylog_cluster_user }}
+  ansible.builtin.user:
+    name: "{{ graylog_cluster_user }}"
+    home: "{{ graylog_cluster_user_home }}"
+    shell: "{{ graylog_cluster_user_shell }}"
+    system: false
+    create_home: true
+    comment: Graylog cluster (rootless Podman)
+  register: _graylog_cluster_user_result
+
+# create_home does not touch an already existing directory (e.g. a mount).
+- name: 01-install | Ensure home directory ownership
+  ansible.builtin.file:
+    path: "{{ graylog_cluster_user_home }}"
+    state: directory
+    owner: "{{ graylog_cluster_user }}"
+    group: "{{ graylog_cluster_user }}"
+    mode: "0750"
+
+- name: 01-install | Read subordinate ID ranges
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: [/etc/subuid, /etc/subgid]
+  register: _graylog_cluster_subids
+
+# A user created before uidmap was installed (or as system user) has no range.
+- name: 01-install | Assert user has subordinate UID/GID ranges
+  ansible.builtin.assert:
+    that: >-
+      _graylog_cluster_subids.results
+      | map(attribute='content') | map('b64decode')
+      | select('search', '(?m)^' ~ graylog_cluster_user ~ ':\d+:\d+$')
+      | list | length == 2
+    fail_msg: >-
+      User {{ graylog_cluster_user }} has no entry in /etc/subuid and /etc/subgid.
+      Add one, e.g.: usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {{ graylog_cluster_user }}
+    quiet: true
+
+# All containers of the user run in its user-<uid>.slice. systemd limits that
+# slice to 33 % of the system's tasks by default (UserTasksMax) - two JVMs
+# with OpenSearch easily need more threads ("unable to create native thread").
+# Each container still has its own pids limit (Podman default 2048).
+- name: 01-install | Create drop-in directory of the user's slice
+  ansible.builtin.file:
+    path: /etc/systemd/system/user-{{ _graylog_cluster_uid }}.slice.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 01-install | Raise task limit of the user's slice
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/user-{{ _graylog_cluster_uid }}.slice.d/50-graylog-cluster.conf
+    content: |
+      # Managed by Ansible (graylog_cluster)
+      [Slice]
+      TasksMax={{ graylog_cluster_user_tasks_max }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: _graylog_cluster_slice_dropin
+
+# Not a handler: the limit must apply before the containers start.
+- name: 01-install | Apply task limit of the user's slice  # noqa: no-handler
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: _graylog_cluster_slice_dropin is changed
+
+# Every rootless Quadlet unit waits for podman-user-wait-network-online.service,
+# which polls the SYSTEM network-online.target (up to 90 s, on every start).
+# Normally active after boot; on hosts where nothing pulls it in (containers,
+# minimal installs) it never activates and every (re)start hangs 90 s.
+- name: 01-install | Ensure network-online.target is reached
+  ansible.builtin.systemd_service:
+    name: network-online.target
+    state: started
+
+# "sudo -iu graylog" opens no systemd session: without XDG_RUNTIME_DIR and the
+# bus address systemctl --user, journalctl --user and podman do not work.
+- name: 01-install | Add log helpers to ~/.bashrc of {{ graylog_cluster_user }}
+  ansible.builtin.blockinfile:
+    path: "{{ graylog_cluster_user_home }}/.bashrc"
+    create: true
+    owner: "{{ graylog_cluster_user }}"
+    group: "{{ graylog_cluster_user }}"
+    mode: "0644"
+    marker: "# {mark} ANSIBLE MANAGED: graylog_cluster"
+    block: "{{ lookup('ansible.builtin.template', 'bashrc.j2') }}"
+  when: graylog_cluster_user_shell is search('bash$')
+
+# Linger: the user's systemd instance (and with it the Quadlet units) runs
+# without anybody being logged in and starts at boot.
+- name: 01-install | Enable linger for {{ graylog_cluster_user }}
+  ansible.builtin.command: loginctl enable-linger {{ graylog_cluster_user }}
+  args:
+    creates: /var/lib/systemd/linger/{{ graylog_cluster_user }}
+
+- name: 01-install | Start the user's systemd instance
+  ansible.builtin.systemd_service:
+    name: user@{{ _graylog_cluster_uid }}.service
+    state: started
+
+- name: 01-install | Wait for the user's session bus
+  ansible.builtin.wait_for:
+    path: "{{ _graylog_cluster_runtime_dir }}/bus"
+    timeout: 60

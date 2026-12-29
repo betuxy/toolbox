@@ -1,0 +1,124 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: apache_access), vector_healthcheck_paths
+{#
+  Maintainer notes (not rendered):
+  apache_access.vrl
+  Understands four formats:
+    JSON             custom LogFormats as JSON, e.g. "json_custom" (see below)
+    combined         Debian default for access.log
+    vhost_combined   Debian other_vhosts_access.log:  "<vhost>:<port> " + combined
+    vector           RECOMMENDED - combined + vhost + response time (microseconds):
+      LogFormat "%h %l %u %t \"%r\" %>s %O \"%{Referer}i\" \"%{User-Agent}i\" %v %D" vector
+      CustomLog ${APACHE_LOG_DIR}/access.log vector
+    -> fields site (= vhost) and duration_ms for per-website dashboards.
+#}
+
+line = string(.message) ?? ""
+
+if starts_with(line, "{") {
+  # --- JSON LogFormat ------------------------------------------------------------
+  # LogFormat "{\"xf_host\":\"%{X-Forwarded-Host}i\",...,\"remote_ip\":\"%a\",
+  #   \"connection_ip\":\"%{c}a\",\"host\":\"%v\",\"method\":\"%m\",\"uri\":\"%U\",
+  #   \"query\":\"%q\",\"protocol\":\"%H\",\"status\":%>s,\"bytes_sent\":%B,...,
+  #   \"request_time_us\":%D,\"health_check\":\"%{HEALTH_CHECKER}e\"}" json_custom
+  # Fields are mapped to the same names as for combined, so dashboards,
+  # alerts, health check filters and IP truncation all apply.
+  j, err = parse_json(line)
+  if err == null && is_object(j) {
+    jo = object!(j)
+    # "-" = Apache's placeholder for empty values
+    v = filter(jo) -> |_k, x| { x != "-" && x != "" }
+
+    # Health check via environment variable (SetEnvIf ... HEALTH_CHECKER=1)
+    if exists(v.health_check) {
+      abort
+    }
+
+    uri = string(v.uri) ?? ""
+    method = string(v.method) ?? ""
+    proto = string(v.protocol) ?? ""
+    .method = method
+    .path = uri
+    if proto != "" { .protocol = proto }
+    .status = to_int(v.status) ?? null
+    .size = to_int(v.bytes_sent) ?? null
+    .referrer = v.referer
+    .agent = v.user_agent
+    # %a = real client IP (mod_remoteip) -> client_ip, enrich.vrl truncates it
+    .client_ip = v.remote_ip
+    # %{c}a = direct peer (LB/CDN), internal infrastructure
+    .proxy_ip = v.connection_ip
+    .request_handler = v.request_handler
+    if exists(v.host) {
+      .vhost = v.host
+      .site = v.host
+    }
+    .forwarded_host = v.xf_host
+    .forwarded_proto = v.xf_proto
+    .forwarded_port = v.xf_port
+    us = to_int(v.request_time_us) ?? -1
+    if us >= 0 { .duration_ms = round(to_float(us) / 1000.0, precision: 1) }
+    t = replace(replace(string(v.time) ?? "", "[", ""), "]", "")
+    .timestamp = parse_timestamp(t, "%d/%b/%Y:%H:%M:%S %z") ?? .timestamp
+
+    # Query string. Sensitive values (token=, password= ...) are masked centrally
+    # in enrich.vrl for all presets (vector_mask_query_params, vector_mask_secrets).
+    q = string(v.query) ?? ""
+    if q != "" { .query = q }
+
+    # Readable line as for combined (without query string, without IP)
+    .message = strip_whitespace(method + " " + uri + " " + proto)
+    . = compact(.)
+  }
+} else {
+  vhost = ""
+  dur = ""
+
+  # vhost_combined: "www.example.org:443 203.0.113.7 - - [...]"
+  v, err = parse_regex(line, r'^(?P<vhost>[^\s:]+):\d+ (?P<rest>.+)$')
+  if err == null {
+    vhost = string(v.vhost) ?? ""
+    line = string(v.rest) ?? line
+  }
+
+  # Format "vector": ends with  ... "<agent>" <vhost> <microseconds>
+  e, err = parse_regex(line, r'^(?P<rest>.*") (?P<vhost>\S+) (?P<us>\d+)$')
+  if err == null {
+    vhost = string(e.vhost) ?? ""
+    dur = string(e.us) ?? ""
+    line = string(e.rest) ?? line
+  }
+
+  # Parse the line. "p, err = ..." means: on failure the error lands in err
+  # and the program continues (the line then goes to Graylog unparsed).
+  p, err = parse_apache_log(line, format: "combined")
+  if err == null {
+    # Fields (method, path, status, size, agent, referrer, ...) into the event.
+    . = merge(., p)
+    # parse_apache_log calls the client IP "host". We need "host"
+    # for the server name (set by enrich.vrl) -> rename.
+    # enrich.vrl then truncates .client_ip automatically.
+    .client_ip = del(.host)
+  }
+
+  if vhost != "" {
+    .vhost = vhost
+    .site  = vhost
+  }
+  if dur != "" {
+    .duration_ms = round((to_float(dur) ?? 0.0) / 1000.0, precision: 1)
+  }
+}
+
+# Drop health checks (path WITHOUT query string). List inserted by Ansible
+# (vector_healthcheck_paths).
+health = {{ vector_healthcheck_paths | to_json(ensure_ascii=False) }}
+path_only = string(split(string(.path) ?? "", "?")[0]) ?? ""
+if includes(health, path_only) {
+  abort
+}
+
+.service  = "apache"
+.log_type = "access"
+.preset   = "apache_access"

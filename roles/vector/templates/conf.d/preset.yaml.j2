@@ -1,0 +1,23 @@
+{#- One active preset (item) from _vector_presets_active (vars/main.yml): the
+    built-in definition overlaid with the vector_presets* entry, or a custom
+    preset. The structure is built as a dict and output with to_nice_yaml ->
+    no indentation errors. -#}
+{% set t = {'type': 'remap',
+            'inputs': item.sources.keys() | list,
+            'file': _vector_vrl_dir ~ '/' ~ item.name ~ '.vrl'}
+         | combine({'drop_on_abort': true} if item.drop_on_abort | default(false) | bool else {})
+         | combine(item.transform | default({})) %}
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: {{ item.name }})
+# =============================================================================
+# Preset: {{ item.name }}{{ '  -  ' ~ item.description if item.description is defined else '' }}
+# -----------------------------------------------------------------------------
+{% if item.groups | default([]) | length > 0 %}
+# Read access via group(s): {{ item.groups | join(', ') }}
+{% endif %}
+# VRL: {{ _vector_vrl_dir }}/{{ item.name }}.vrl
+# =============================================================================
+
+{{ {'sources': item.sources} | to_nice_yaml(indent=2, sort_keys=False, width=1000) }}
+{{ {'transforms': {'preset_' ~ item.name: t}} | to_nice_yaml(indent=2, sort_keys=False, width=1000) }}

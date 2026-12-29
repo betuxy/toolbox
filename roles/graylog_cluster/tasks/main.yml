@@ -1,0 +1,29 @@
+---
+# =============================================================================
+# tasks/main.yml  -  order of steps
+# -----------------------------------------------------------------------------
+#  00-checks     facts, OS, validate inputs, publish node facts to all hosts
+#  01-install    packages, kernel parameters, user "graylog", linger
+#  02-configure  Podman secrets and Quadlet files (image, volume, pod,
+#                container) in ~graylog/.config/containers/systemd
+#  03-service    systemd --user daemon-reload, pull images, (re)start units
+#  04-bootstrap  MongoDB replica set + users (bootstrap node), wait for the
+#                Graylog servers and the Data Node cluster
+# The role runs on ALL cluster nodes in one play; tasks that need the whole
+# cluster (replica set, cluster checks) rely on the linear strategy.
+# =============================================================================
+
+- name: Main | Import 00-checks.yml
+  ansible.builtin.import_tasks: 00-checks.yml
+
+- name: Main | Import 01-install.yml
+  ansible.builtin.import_tasks: 01-install.yml
+
+- name: Main | Import 02-configure.yml
+  ansible.builtin.import_tasks: 02-configure.yml
+
+- name: Main | Import 03-service.yml
+  ansible.builtin.import_tasks: 03-service.yml
+
+- name: Main | Import 04-bootstrap.yml
+  ansible.builtin.import_tasks: 04-bootstrap.yml

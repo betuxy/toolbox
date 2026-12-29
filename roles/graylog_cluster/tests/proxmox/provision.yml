@@ -1,0 +1,79 @@
+---
+# Clone the three test VMs, configure cloud-init, boot, snapshot "clean".
+- name: Provision test VMs
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/community.proxmox.proxmox: &api
+      api_host: "{{ proxmox_api.api_host }}"
+      api_port: "{{ proxmox_api.api_port }}"
+      api_user: "{{ proxmox_api.api_user }}"
+      api_token_id: "{{ proxmox_api.api_token_id }}"
+      api_token_secret: "{{ lookup('ansible.builtin.env', 'PROXMOX_TOKEN_SECRET') }}"
+      validate_certs: "{{ proxmox_api.validate_certs }}"
+  tasks:
+    - name: Provision | Clone template (full clone)
+      community.proxmox.proxmox_kvm:
+        node: "{{ proxmox_node }}"
+        clone: "{{ proxmox_template }}"
+        newid: "{{ hostvars[item].vmid }}"
+        name: "{{ item }}"
+        full: true
+        storage: "{{ proxmox_storage }}"
+        pool: "{{ proxmox_pool }}"
+        timeout: 600
+      loop: "{{ groups.graylog_cluster }}"
+
+    - name: Provision | Set hardware and cloud-init
+      community.proxmox.proxmox_kvm:
+        node: "{{ proxmox_node }}"
+        vmid: "{{ hostvars[item].vmid }}"
+        update: true
+        update_unsafe: true
+        cores: "{{ vm_cores }}"
+        memory: "{{ vm_memory }}"
+        ciuser: "{{ vm_ciuser }}"
+        sshkeys: "{{ vm_ssh_pubkey }}"
+        ipconfig:
+          ipconfig0: "ip={{ hostvars[item].ansible_host }}/{{ vm_prefix }},gw={{ vm_gateway }}"
+        nameservers: ["{{ vm_nameserver }}"]
+      loop: "{{ groups.graylog_cluster }}"
+
+    - name: Provision | Start VMs
+      community.proxmox.proxmox_kvm:
+        node: "{{ proxmox_node }}"
+        vmid: "{{ hostvars[item].vmid }}"
+        state: started
+      loop: "{{ groups.graylog_cluster }}"
+
+    - name: Provision | Wait for SSH
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[item].ansible_host }}"
+        port: 22
+        timeout: 300
+      loop: "{{ groups.graylog_cluster }}"
+
+- name: Wait for cloud-init
+  hosts: graylog_cluster
+  gather_facts: false
+  tasks:
+    - name: Provision | Wait until cloud-init is done
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      register: _ci
+      failed_when: _ci.rc not in [0, 2]   # 2 = done with recoverable errors
+
+- name: Snapshot
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/community.proxmox.proxmox: *api
+  tasks:
+    - name: Provision | Snapshot "{{ proxmox_snapshot }}"
+      community.proxmox.proxmox_snap:
+        vmid: "{{ hostvars[item].vmid }}"
+        snapname: "{{ proxmox_snapshot }}"
+        description: After cloud-init, before graylog_cluster
+        state: present
+        timeout: 300
+      loop: "{{ groups.graylog_cluster }}"

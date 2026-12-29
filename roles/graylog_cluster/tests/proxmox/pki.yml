@@ -1,0 +1,10 @@
+---
+# Certificates on the controller (files/cert) - before site.yml.
+- name: Graylog PKI
+  hosts: graylog_cluster
+  gather_facts: false
+  tasks:
+    - name: PKI | Create certificates with betuxy.toolbox.graylog_setup
+      ansible.builtin.include_role:
+        name: betuxy.toolbox.graylog_setup
+        tasks_from: certs.yml

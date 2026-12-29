@@ -1,0 +1,99 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: sentry)
+{#
+  Maintainer notes (not rendered):
+  sentry.vrl  -  Sentry self-hosted (container logs via the Docker API)
+  Every service logs differently. This only normalizes the level and drops
+  noise; tags.vrl does the rest (severity, JSON parsing).
+
+  Dropped:
+    - debug/trace of all services
+    - INFO of the infrastructure (kafka, zookeeper, clickhouse, snuba-*-consumer,
+      symbolicator, vroom, memcached, redis, postgres LOG): routine
+    - nginx access logs of the SDK ingest endpoints (/api/<id>/envelope|store/...)
+      with 2xx/3xx: that is one request per error event of every app
+    - sentry.access.api INFO with response < 400
+#}
+name = string(.container_name) ?? ""
+stream = string(.stream) ?? ""
+msg = string(.message) ?? ""
+
+if name == "" || strip_whitespace(msg) == "" {
+  abort
+}
+
+# "sentry-self-hosted-snuba-api-1" -> "snuba-api"
+comp = replace(name, r'^sentry-self-hosted-', "")
+comp = replace(comp, r'-\d+$', "")
+
+# --- Level from the different formats -----------------------------------------
+#   sentry (web/worker/cron)  10:00:00 [INFO] sentry.access.api: ...
+#   relay / snuba / vroom      2026-11-20T10:00:00Z  INFO relay_server: ...
+#   kafka / zookeeper          [2026-11-20 10:00:00,000] INFO [Log ...] ...
+#   clickhouse                 2026.11.20 10:00:00.000 [ 1 ] {} <Information> ...
+#   postgres                   ... UTC [1] LOG:  checkpoint starting
+lvl = ""
+l, err = parse_regex(msg, r'(?:^|\s|\[)(?P<l>TRACE|DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)(?:\]|\s|:)')
+if err == null { lvl = downcase(string!(l.l)) }
+if lvl == "" {
+  c, err = parse_regex(msg, r'<(?P<l>Trace|Debug|Information|Notice|Warning|Error|Fatal|Critical)>')
+  if err == null { lvl = downcase(string!(c.l)) }
+}
+if lvl == "" {
+  p, err = parse_regex(msg, r'\] (?P<l>LOG|WARNING|ERROR|FATAL|PANIC):\s')
+  if err == null { lvl = if p.l == "LOG" { "info" } else { downcase(string!(p.l)) } }
+}
+
+if includes(["trace", "debug"], lvl) {
+  abort
+}
+infra = match(comp, r'^(?:kafka|zookeeper|clickhouse|snuba-.*|symbolicator.*|vroom.*|memcached|redis|postgres|smtp|taskbroker.*|uptime-checker.*)$')
+if infra && includes(["info", "information", "notice"], lvl) {
+  abort
+}
+
+# --- nginx: drop SDK ingest requests, treat the rest like an access log -------
+if comp == "nginx" {
+  a, err = parse_regex(msg, r'^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "(?P<method>[A-Z]+) (?P<path>\S+) [^"]*" (?P<status>\d{3}) (?P<size>\d+) "[^"]*" "(?P<agent>[^"]*)"(?: "(?P<xff>[^"]*)")?')
+  if err == null {
+    st = to_int(a.status) ?? 0
+    if st < 400 && match(string!(a.path), r'^/api/\d+/(?:envelope|store|security|minidump|unreal|csp-report|otlp)/') {
+      abort
+    }
+    .status = st
+    .method = a.method
+    .path   = a.path
+    .agent  = a.agent
+    xff = string(a.xff) ?? ""
+    .client_ip = if xff != "" && xff != "-" { strip_whitespace(string!(split(xff, ",")[0])) } else { a.ip }
+    .log_type = "access"
+  }
+}
+
+# --- sentry.access.api: like an access log, drop unremarkable responses -----
+# caller_ip -> client_ip, enrich.vrl truncates it (also in the text).
+ci, err = parse_regex(msg, r'caller_ip=\x27(?P<ip>[0-9a-fA-F.:]+)\x27')
+if err == null { .client_ip = ci.ip }
+if contains(msg, "sentry.access.api") {
+  r, err = parse_regex(msg, r'response=(?P<st>\d{3})')
+  st = if err == null { to_int(r.st) ?? 0 } else { 0 }
+  if st > 0 && st < 400 && lvl == "info" {
+    abort
+  }
+}
+
+image = string(.image) ?? ""
+. = { "message": msg, "timestamp": .timestamp, "status": .status, "method": .method,
+      "path": .path, "agent": .agent, "client_ip": .client_ip, "log_type": .log_type }
+. = compact(.)
+
+if lvl != "" { .level = lvl } else { .level = if stream == "stderr" { 4 } else { 6 } }
+.service          = "sentry"
+.sentry_component = comp
+.container_name   = name
+if image != "" { .container_image = image }
+if !exists(.log_type) { .log_type = "app" }
+.category = "app"
+.stream   = "sentry"
+.preset   = "sentry"

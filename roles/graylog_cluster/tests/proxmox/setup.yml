@@ -1,0 +1,24 @@
+---
+# betuxy.toolbox.graylog_setup against the lab (tofu on the controller). Own play
+# without become: its tasks run on the controller.
+- name: Graylog configuration
+  hosts: graylog_cluster
+  gather_facts: false
+  vars_files: [secrets.yml]
+  vars:
+    graylog_api_user: admin
+    graylog_api_password: "{{ graylog_cluster_root_password }}"
+    graylog_heartbeat_hosts: "{{ groups.graylog_cluster }}"
+    # Webhook for high-priority alerts (delivery to example.net is never tried
+    # unless an alert fires).
+    graylog_notifications:
+      - title: ops-webhook
+        type: http
+        config:
+          url: https://hooks.example.net/graylog
+    graylog_notify:
+      high: [ops-webhook]
+      medium: []
+      low: []
+  roles:
+    - betuxy.toolbox.graylog_setup

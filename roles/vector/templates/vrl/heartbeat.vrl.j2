@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_heartbeat_interval_secs
+{#
+  Maintainer notes (not rendered):
+  heartbeat.vrl  -  one sign of life per minute, ALWAYS active (part of the base)
+  Source: Vector's own metric uptime_seconds (internal_metrics, every 60 s).
+  In Graylog:  event:heartbeat
+  Alert "host stopped sending": one event definition per host
+  "event:heartbeat AND source:<host>" (GELF host = Graylog field source), count() < 1 in 5 min.
+  A small uptime_seconds means Vector was restarted.
+#}
+up = to_int(.gauge.value) ?? 0
+. = { "message": "vector heartbeat", "timestamp": .timestamp }
+.uptime_seconds = up
+.service  = "vector"
+.log_type = "heartbeat"
+.event    = "heartbeat"
+.category = "system"
+.preset   = "heartbeat"

@@ -1,0 +1,188 @@
+---
+# =============================================================================
+# 02-configure.yml  -  Podman secrets and Quadlet files
+# -----------------------------------------------------------------------------
+# Everything here runs as the unprivileged user. The Quadlet files land in
+# ~/.config/containers/systemd; the generator of the user's systemd instance
+# turns them into units on daemon-reload (03-service.yml):
+#
+#   graylog-<x>.image   -> graylog-<x>-image.service   (pulls the image)
+#   graylog-<x>.volume  -> graylog-<x>-volume.service  (creates the volume)
+#   graylog.pod         -> graylog-pod.service         (network namespace, pasta, ports)
+#   graylog-<x>.container -> graylog-<x>.service       (member of the pod)
+#
+# Results are registered; 03-service.yml derives from them what to restart.
+# =============================================================================
+
+- name: 02-configure | Configure as user {{ graylog_cluster_user }}
+  become: true
+  become_user: "{{ graylog_cluster_user }}"
+  environment: "{{ _graylog_cluster_user_env }}"
+  block:
+
+    - name: 02-configure | Create Quadlet directory
+      ansible.builtin.file:
+        path: "{{ _graylog_cluster_quadlet_dir }}"
+        state: directory
+        mode: "0750"
+
+    # Podman has no Quadlet type for secrets. They live in the user's secret
+    # store (file driver, ~/.local/share/containers/storage/secrets, 0600) and
+    # never appear in a unit file or "podman inspect". The module compares the
+    # stored data and only recreates a secret when it differs.
+    - name: 02-configure | Create Podman secrets
+      containers.podman.podman_secret:
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        state: present
+      loop: "{{ _graylog_cluster_secrets }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _graylog_cluster_secrets_result
+      no_log: true
+
+    # Image Quadlets: the pull is a unit of its own; a new tag in the file
+    # makes 03-service.yml pull it and restart the container.
+    - name: 02-configure | Write image Quadlets
+      containers.podman.podman_image:
+        name: "{{ item.value.image_ref }}"
+        state: quadlet
+        quadlet_filename: "{{ item.value.image }}"
+        quadlet_file_mode: "0640"
+      loop: "{{ _graylog_cluster_containers | dict2items }}"
+      loop_control:
+        label: "{{ item.value.image }}.image"
+      register: _graylog_cluster_images_result
+
+    - name: 02-configure | Write volume Quadlets
+      containers.podman.podman_volume:
+        name: "{{ item.value.volume }}"
+        state: quadlet
+        quadlet_file_mode: "0640"
+      loop: "{{ _graylog_cluster_containers | dict2items }}"
+      loop_control:
+        label: "{{ item.value.volume }}.volume"
+      register: _graylog_cluster_volumes_result
+
+    # One pod per node: all three containers share its network namespace.
+    # pasta copies the host's addresses into that namespace, so the node
+    # address is valid inside and outside, and published ports are forwarded
+    # by the pasta process - no bridge, no veth, no nftables rules.
+    - name: 02-configure | Write pod Quadlet
+      containers.podman.podman_pod:
+        name: "{{ _graylog_cluster_pod }}"
+        state: quadlet
+        network: [pasta]
+        hostname: "{{ graylog_cluster_node_name }}"
+        publish: "{{ _graylog_cluster_published_ports }}"
+        quadlet_file_mode: "0640"
+        quadlet_options:
+          - |-
+            [Unit]
+            Description=Graylog cluster node {{ graylog_cluster_node_name }} (pod)
+          - |-
+            [Install]
+            WantedBy=default.target
+      register: _graylog_cluster_pod_result
+
+    # MongoDB replica set member. The keyfile is mounted as secret with the
+    # owner/mode mongod insists on (uid 999 inside the user namespace).
+    # Notify=healthy: the unit is only "started" once mongod answers a ping,
+    # so units ordered After= it really wait for MongoDB.
+    - name: 02-configure | Write MongoDB container Quadlet
+      containers.podman.podman_container:
+        name: "{{ _graylog_cluster_containers.mongodb.name }}"
+        state: quadlet
+        image: "{{ _graylog_cluster_containers.mongodb.image }}.image"
+        pod: "{{ _graylog_cluster_pod }}.pod"
+        command: "{{ _graylog_cluster_mongodb_command }}"
+        volume:
+          - "{{ _graylog_cluster_containers.mongodb.volume }}.volume:{{ _graylog_cluster_containers.mongodb.mount }}"
+        secrets:
+          - "graylog-mongodb-keyfile,type=mount,uid=999,gid=999,mode=0400,target={{ _graylog_cluster_mongodb_keyfile_path }}"
+        # mongosh exits non-zero if it cannot connect. No quotes/parentheses:
+        # Quadlet and the health check shell would both interpret them.
+        healthcheck: mongosh --quiet --norc --port {{ graylog_cluster_mongodb_port }} --eval 1
+        healthcheck_interval: 10s
+        healthcheck_timeout: 10s
+        healthcheck_retries: 3
+        healthcheck_start_period: 30s
+        sdnotify: healthy
+        quadlet_file_mode: "0640"
+        quadlet_options:
+          - |-
+            [Unit]
+            Description=Graylog cluster node {{ graylog_cluster_node_name }} - MongoDB
+          - |-
+            [Service]
+            Restart=always
+            RestartSec=10
+            TimeoutStartSec=300
+          - |-
+            [Install]
+            WantedBy=default.target
+      register: _graylog_cluster_mongodb_result
+
+    # Data Node: Graylog-managed OpenSearch. Certificates come from the CA in
+    # MongoDB (created by the bootstrap node's server, selfsigned_startup).
+    - name: 02-configure | Write Data Node container Quadlet
+      containers.podman.podman_container:
+        name: "{{ _graylog_cluster_containers.datanode.name }}"
+        state: quadlet
+        image: "{{ _graylog_cluster_containers.datanode.image }}.image"
+        pod: "{{ _graylog_cluster_pod }}.pod"
+        env: "{{ _graylog_cluster_datanode_env }}"
+        volume:
+          - "{{ _graylog_cluster_containers.datanode.volume }}.volume:{{ _graylog_cluster_containers.datanode.mount }}"
+        secrets:
+          - graylog-password-secret,type=env,target=GRAYLOG_DATANODE_PASSWORD_SECRET
+          - graylog-mongodb-uri,type=env,target=GRAYLOG_DATANODE_MONGODB_URI
+        ulimit:
+          - nofile=65536:65536
+        stop_timeout: 60
+        quadlet_file_mode: "0640"
+        quadlet_options:
+          - |-
+            [Unit]
+            Description=Graylog cluster node {{ graylog_cluster_node_name }} - Data Node
+            After={{ _graylog_cluster_containers.mongodb.name }}.service
+          - |-
+            [Service]
+            Restart=always
+            RestartSec=10
+            TimeoutStartSec=300
+            TimeoutStopSec=90
+          - |-
+            [Install]
+            WantedBy=default.target
+      register: _graylog_cluster_datanode_result
+
+    - name: 02-configure | Write Graylog server container Quadlet
+      containers.podman.podman_container:
+        name: "{{ _graylog_cluster_containers.server.name }}"
+        state: quadlet
+        image: "{{ _graylog_cluster_containers.server.image }}.image"
+        pod: "{{ _graylog_cluster_pod }}.pod"
+        env: "{{ _graylog_cluster_server_env }}"
+        volume:
+          - "{{ _graylog_cluster_containers.server.volume }}.volume:{{ _graylog_cluster_containers.server.mount }}"
+        secrets: "{{ _graylog_cluster_server_secret_mounts }}"
+        ulimit:
+          - nofile=65536:65536
+        stop_timeout: 60
+        quadlet_file_mode: "0640"
+        quadlet_options:
+          - |-
+            [Unit]
+            Description=Graylog cluster node {{ graylog_cluster_node_name }} - Graylog server
+            After={{ _graylog_cluster_containers.mongodb.name }}.service {{ _graylog_cluster_containers.datanode.name }}.service
+          - |-
+            [Service]
+            Restart=always
+            RestartSec=10
+            TimeoutStartSec=300
+            TimeoutStopSec=90
+          - |-
+            [Install]
+            WantedBy=default.target
+      register: _graylog_cluster_server_result

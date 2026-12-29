@@ -1,0 +1,46 @@
+---
+# gather_facts: false on purpose - the role must gather its facts itself.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    vector_customer: molecule
+    vector_graylog_host: graylog.example.net   # never reached, events stay in the buffer
+    # Group layer: a built-in, a built-in with an override, a custom preset.
+    # journald comes from vector_presets_default.
+    vector_presets:
+      - name: apt
+      - name: nginx_access
+        sources:
+          nginx_access_in:
+            include: [/srv/molecule/access.log]
+      - name: molecule_app
+        description: Inline preset from the inventory
+        sources:
+          molecule_app_in:
+            type: file
+            include: [/var/log/molecule-app.log]
+        vrl: |
+          .service = "molecule-app"
+          .log_type = "app"
+    # Host layer: disables the group's nginx_access again.
+    vector_presets_additional:
+      - name: nginx_access
+        enabled: false
+    vector_extra_fields:
+      - name: datacenter
+        value: group
+    vector_extra_fields_additional:
+      - name: datacenter
+        value: molecule
+    vector_tag_rules:
+      - name: molecule_rule
+        services: [molecule-app]
+        regex: 'molecule failed (?P<molecule_id>\d+)'
+        event: molecule_failed
+        category: app
+        level: 3
+  tasks:
+    - name: Converge | Include role betuxy.toolbox.vector
+      ansible.builtin.include_role:
+        name: betuxy.toolbox.vector

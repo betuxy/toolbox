@@ -1,0 +1,187 @@
+---
+# =============================================================================
+# 00-checks.yml
+# -----------------------------------------------------------------------------
+# Anything that fails here fails EARLY and with a clear message - instead of
+# later as a cryptic Vector error on the host.
+# "quiet: true" = no lengthy output on success.
+# =============================================================================
+
+# The calling play does not need "gather_facts: true". "!all" gathers only the
+# min facts (distribution, architecture, service_mgr ...) - fast.
+- name: 00-checks | Gather minimal facts if not already present
+  ansible.builtin.setup:
+    gather_subset: ["!all"]
+  when: >-
+    ansible_facts['distribution'] is not defined
+    or ansible_facts['architecture'] is not defined
+    or ansible_facts['service_mgr'] is not defined
+
+- name: 00-checks | Assert supported OS
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == "Debian"
+      - ansible_facts['distribution_major_version'] | int >= 13
+      - ansible_facts['service_mgr'] == "systemd"
+    fail_msg: >-
+      This role supports Debian 13 and later with systemd only
+      (found: {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_major_version'] }},
+      {{ ansible_facts['service_mgr'] }}).
+    quiet: true
+
+# Most specific file wins: Debian-13.yml before Debian.yml.
+- name: 00-checks | Load OS-specific variables
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', _vector_os_vars) }}"
+  vars:
+    _vector_os_vars:
+      files:
+        - "{{ ansible_facts['distribution'] }}-{{ ansible_facts['distribution_major_version'] }}.yml"
+        - "{{ ansible_facts['distribution'] }}.yml"
+      paths:
+        - "{{ role_path }}/vars"
+
+- name: 00-checks | Assert supported CPU architecture
+  ansible.builtin.assert:
+    that: ansible_facts['architecture'] in _vector_apt_architectures
+    fail_msg: >-
+      Architecture {{ ansible_facts['architecture'] }} is not supported
+      (known: {{ _vector_apt_architectures.keys() | list }}).
+    quiet: true
+
+# Resolving the presets validates them (plugins/filter/vector.py raises on
+# unknown keys, typos, custom presets without sources/vrl, ...). Evaluating it
+# here makes that happen before anything changes on the host.
+# Vector does not start without at least one source.
+- name: 00-checks | Assert presets are valid and at least one is active
+  ansible.builtin.assert:
+    that: _vector_presets_active | length > 0
+    fail_msg: "No presets active - everything disabled?"
+    quiet: true
+
+# Customer is required: without it, Graylog dashboards/alerts cannot be
+# separated per customer.
+- name: 00-checks | Assert customer is set (vector_customer)
+  ansible.builtin.assert:
+    that: vector_customer is match('^[a-z0-9][a-z0-9_-]*$')
+    fail_msg: >-
+      vector_customer is missing or invalid ('{{ vector_customer }}').
+      Set it in the customer group's group_vars; allowed: a-z, 0-9, - and _
+    quiet: true
+
+# Environment must be one of the known ones.
+- name: 00-checks | Assert environment is known (vector_env)
+  ansible.builtin.assert:
+    that: vector_env in vector_env_allowed
+    fail_msg: >-
+      vector_env '{{ vector_env }}' (from hostname {{ inventory_hostname }})
+      is not in {{ vector_env_allowed }}. Check the hostname or set vector_env.
+    quiet: true
+
+# Extra fields: valid names, must not overwrite mandatory fields,
+# only simple values (GELF has no lists/objects).
+- name: 00-checks | Assert extra fields are valid (vector_extra_fields*)
+  ansible.builtin.assert:
+    that:
+      - _vector_extra_fields | map(attribute='name') | select('in', _reserved) | list | length == 0
+      - _vector_extra_fields | rejectattr('value', 'defined') | list | length == 0
+      - _vector_extra_fields | map(attribute='value') | reject('string') | reject('number') | reject('boolean') | list | length == 0
+    fail_msg: >-
+      vector_extra_fields: entries { name: <a-z0-9_>, value: <text/number/true/false> },
+      names not in {{ _reserved }}. Current: {{ _vector_extra_fields }}
+    quiet: true
+  vars:
+    _reserved: [host, env, role, customer, message, timestamp, level, source, preset, service, log_type]
+
+# Custom event rules are rendered into a VRL array in tags.vrl.
+- name: 00-checks | Assert custom event rules are valid (vector_tag_rules*)
+  ansible.builtin.assert:
+    that:
+      - item.services is sequence and item.services is not string and item.services | length > 0
+      - item.regex is string and "'" not in item.regex
+      - item.event is string and item.event is match('^[a-z][a-z0-9_]*$')
+      - item.category in ['security', 'web', 'database', 'mail', 'system', 'app']
+      - item.level | default(6) | int in range(0, 8)
+    fail_msg: >-
+      vector_tag_rules[{{ item.name }}]: needs services (list), regex (without '),
+      event (a-z0-9_), category (security|web|database|mail|system|app), level 0-7.
+      Current: {{ item }}
+    quiet: true
+  loop: "{{ _vector_tag_rules }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# Health check paths end up as a VRL list in the templates.
+- name: 00-checks | Assert health check paths are valid
+  ansible.builtin.assert:
+    that: vector_healthcheck_paths | reject('match', '^/') | list | length == 0
+    fail_msg: "vector_healthcheck_paths must start with /: {{ vector_healthcheck_paths }}"
+    quiet: true
+
+# The parameters become part of a VRL raw string r'...' -> no ' allowed.
+- name: 00-checks | Assert query parameters contain no single quote (vector_mask_query_params)
+  ansible.builtin.assert:
+    that: vector_mask_query_params | select('search', "'") | list | length == 0
+    fail_msg: "vector_mask_query_params must not contain '"
+    quiet: true
+
+- name: 00-checks | Assert custom mask patterns are valid (vector_mask_patterns)
+  ansible.builtin.assert:
+    that:
+      - vector_mask_patterns is sequence
+      - vector_mask_patterns | rejectattr('regex', 'defined') | list | length == 0
+      - vector_mask_patterns | map(attribute='regex') | select('search', "'") | list | length == 0
+    fail_msg: "vector_mask_patterns: list of { regex: '...', replace: '...' }, regex without '"
+    quiet: true
+
+- name: 00-checks | Assert buffer settings are valid
+  ansible.builtin.assert:
+    that:
+      - vector_buffer_when_full in ['block', 'drop_newest']
+      - vector_buffer_max_size_mb | int > 256    # Vector minimum for disk buffers: 256 MiB + 32 bytes
+    fail_msg: "vector_buffer_when_full: block|drop_newest, vector_buffer_max_size_mb > 256"
+    quiet: true
+
+# With TLS the CA must be given.
+# vector_graylog_address ("host:port") was split into host and port.
+- name: 00-checks | Assert Graylog target is valid (vector_graylog_host, vector_graylog_port)
+  ansible.builtin.assert:
+    that:
+      - vector_graylog_address is not defined
+      - vector_graylog_host is string
+      - vector_graylog_host | length > 0
+      - vector_graylog_host is not search('[\s/\[\]]')
+      - vector_graylog_port | string is match('^[0-9]+$')
+      - vector_graylog_port | int >= 1
+      - vector_graylog_port | int <= 65535
+    fail_msg: >-
+      {% if vector_graylog_address is defined %}vector_graylog_address was replaced:
+      set vector_graylog_host and vector_graylog_port (default 12201) instead
+      (current: {{ vector_graylog_address }}).{% else %}vector_graylog_host must be a host
+      name or IP without port/brackets, vector_graylog_port 1-65535
+      (current: {{ vector_graylog_host }}:{{ vector_graylog_port }}).{% endif %}
+    quiet: true
+
+- name: 00-checks | Assert CA exists when TLS is enabled
+  ansible.builtin.assert:
+    that:
+      - vector_graylog_ca_src | length > 0
+      - vector_graylog_ca_src is file
+    fail_msg: "vector_graylog_tls is enabled, but vector_graylog_ca_src is missing or does not exist."
+    quiet: true
+  when: vector_graylog_tls | bool
+
+# mTLS: certificate and key only together and only with TLS.
+- name: 00-checks | Assert client certificate settings are valid (mTLS)
+  ansible.builtin.assert:
+    that:
+      - vector_graylog_tls | bool
+      - vector_graylog_client_key_src | length > 0
+      - vector_graylog_client_cert_src is file
+      - vector_graylog_client_key_src is file
+    fail_msg: >-
+      mTLS: vector_graylog_client_cert_src and vector_graylog_client_key_src must both
+      point to existing files, and vector_graylog_tls must be enabled.
+      (cert={{ vector_graylog_client_cert_src }} key={{ vector_graylog_client_key_src }})
+    quiet: true
+  when: vector_graylog_client_cert_src | length > 0 or vector_graylog_client_key_src | length > 0

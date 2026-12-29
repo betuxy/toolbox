@@ -1,0 +1,19 @@
+---
+# =============================================================================
+# vars/Debian.yml  -  loaded by 00-checks.yml (Debian 13+)
+# -----------------------------------------------------------------------------
+# Version-specific values belong in vars/Debian-<major>.yml (e.g. Debian-14.yml);
+# 00-checks.yml picks the most specific existing file.
+# =============================================================================
+
+# Ansible architecture (ansible_facts.architecture) -> Debian architecture for
+# the APT repository. 00-checks rejects architectures not listed here.
+_vector_apt_architectures:
+  x86_64: amd64
+  aarch64: arm64
+  armv7l: armhf
+
+# Packages 01-install needs before setting up the APT repository.
+_vector_apt_prerequisites:
+  - python3-debian
+  - ca-certificates

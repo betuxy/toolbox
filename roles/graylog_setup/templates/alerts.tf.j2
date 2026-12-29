@@ -1,0 +1,68 @@
+# {{ ansible_managed }}
+# =============================================================================
+# Alerts (event definitions)
+# =============================================================================
+
+{% for alert in _gl_all_alerts %}
+{% set alert_slug = alert.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+{% set prio_map = {'high': 3, 'medium': 2, 'normal': 2, 'low': 1} %}
+{% set prio = prio_map[alert.priority | default('medium')] | default(2) %}
+
+{# window in ms #}
+{% set win = alert.window | default('5m') %}
+{% set win_unit = win[-1] %}
+{% set win_val = win[:-1] | int %}
+{% set win_ms = (win_val * 1000) if win_unit == 's' else (win_val * 60000) if win_unit == 'm' else (win_val * 3600000) if win_unit == 'h' else (win_val * 86400000) if win_unit == 'd' else 300000 %}
+
+{# every in ms #}
+{% set ev = alert.every | default('1m') %}
+{% set ev_unit = ev[-1] %}
+{% set ev_val = ev[:-1] | int %}
+{% set ev_ms = (ev_val * 1000) if ev_unit == 's' else (ev_val * 60000) if ev_unit == 'm' else (ev_val * 3600000) if ev_unit == 'h' else 60000 %}
+
+{# split the condition (e.g. "count() > 0" or "avg(duration_ms) > 2000") #}
+{% set cond_str = alert.condition | default('count() > 0') | trim %}
+{% set cond_func_part = cond_str.split('(')[0] | trim %}
+{% set cond_field_part = cond_str.split('(')[1].split(')')[0] | trim %}
+{% set op_str = '>=' if '>=' in cond_str else '<=' if '<=' in cond_str else '>' if '>' in cond_str else '<' if '<' in cond_str else '==' if '==' in cond_str else '>' %}
+{% set cond_val = cond_str.split('>')[-1].split('<')[-1].split('=')[-1] | trim | float %}
+{% set series_id = cond_func_part ~ ('-' ~ cond_field_part if cond_field_part else '') %}
+
+resource "graylog_alert" "alert_{{ alert_slug }}" {
+  title       = {{ alert.title | to_json }}
+  description = {{ (alert.description | default(alert.title)) | to_json }}
+  priority    = {{ prio }}
+  alert       = true
+
+  config = jsonencode({
+    type             = "aggregation-v1"
+    query            = {{ alert.query | to_json }}
+    streams          = []
+    group_by         = {{ (alert.group_by | default([])) | to_json }}
+    search_within_ms = {{ win_ms | int }}
+    execute_every_ms = {{ ev_ms | int }}
+    conditions = {
+      expression = {
+        expr  = "{{ op_str }}"
+        left  = { expr = "number-ref", ref = "{{ series_id }}" }
+        right = { expr = "number", value = {{ cond_val }} }
+      }
+    }
+    {% if cond_field_part %}
+        series = [{ id = "{{ series_id }}", type = "{{ cond_func_part }}", field = "{{ cond_field_part }}" }]
+    {% else %}
+        series = [{ id = "{{ series_id }}", type = "{{ cond_func_part }}" }]
+    {% endif %}
+  })
+{% set notifs = (alert.notifications | default(graylog_notify[alert.priority | default('medium')] | default([]))) %}
+{% if notifs | length > 0 %}
+  notification_ids = [
+{% for notif_name in notifs %}
+{% set n_slug = notif_name | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+    graylog_event_notification.notif_{{ n_slug }}.id,
+{% endfor %}
+  ]
+{% endif %}
+}
+
+{% endfor %}

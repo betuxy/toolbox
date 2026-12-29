@@ -1,0 +1,34 @@
+# sudo -iu {{ graylog_cluster_user }} opens no systemd session - point the tools at the user instance.
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+export SYSTEMD_PAGER=less SYSTEMD_LESS=FRXMK
+
+# gl-status            state of pod and containers
+gl-status() {
+  systemctl --user --no-pager status graylog-pod graylog-mongodb graylog-datanode graylog-server | grep -E '^(●|×|○)|Active:'
+  echo
+  podman ps --pod --format 'table {{ '{{' }}.Names{{ '}}' }}\t{{ '{{' }}.Status{{ '}}' }}'
+}
+
+# gl-logs [server|datanode|mongodb|pod] [-f] [journalctl options]
+gl-logs() {
+  local unit="${1:-server}"
+  [ $# -gt 0 ] && shift
+  case "$unit" in
+    server|datanode|mongodb|pod) ;;
+    *) echo "usage: gl-logs [server|datanode|mongodb|pod] [-f] [journalctl options]" >&2; return 1 ;;
+  esac
+  journalctl --user -u "graylog-${unit}" -n 200 --no-hostname "$@"
+}
+
+gl-help() {
+  cat <<'HELP'
+gl-status                 state of the Graylog pod and its containers
+gl-logs [component] [-f]  last 200 log lines (component: server, datanode, mongodb, pod)
+                          -f follows, other journalctl options work too:
+                          gl-logs datanode --since '1 hour ago'
+                          gl-logs server -g ERROR
+HELP
+}
+
+[[ $- == *i* ]] && echo "Graylog cluster node - type gl-help for log and status commands."

@@ -1,0 +1,331 @@
+---
+# =============================================================================
+# vars/main.yml  (betuxy.toolbox.vector)
+# -----------------------------------------------------------------------------
+# vars have HIGH precedence and are NOT meant to be overridden.
+# Enable/customize them via the vector_presets* layers (defaults/main.yml).
+#
+# The presets here are DATA, not finished files. From each entry
+# templates/conf.d/preset.yaml.j2 renders the Vector config
+# /etc/vector/conf.d/<name>.yaml :
+#
+#   sources:   <- "sources" from here (1:1, output as YAML)
+#   transforms:
+#     preset_<name>:            <- always exactly one, fixed name
+#       type: remap
+#       inputs: [all sources]   <- automatic
+#       file: /etc/vector/vrl/<name>.vrl   <- from templates/vrl/<name>.vrl.j2
+#       drop_on_abort: ...      <- "drop_on_abort" from here
+#       + "transform" from here (additional remap options)
+#
+# Further keys (Ansible only):
+#   description    header line of the rendered file
+#   groups         Unix groups the service user "vector" needs for READING
+#                  -> SupplementaryGroups= in the systemd drop-in
+#   containers     containers with their own preset -> podman/docker skip them
+#                  ("name-*" = prefix)
+#   journald_skip  SYSLOG_IDENTIFIERs a preset reads from a file ->
+#                  the journald preset skips them (otherwise duplicated)
+# =============================================================================
+
+_vector_builtin_presets:
+
+  journald:
+    description: The host's systemd journal (system + audit)
+    groups: [systemd-journal]
+    # Vector starts "journalctl" as a subprocess, position stored in data_dir.
+    # journald.vrl drops container lines (they belong to the podman preset).
+    sources:
+      journald_in:
+        type: journald
+    drop_on_abort: true
+
+  podman:
+    description: stdout/stderr of all Podman/Quadlet containers (log driver journald)
+    groups: [systemd-journal]
+    # Separate source (second journalctl) so podman can be toggled independently.
+    sources:
+      podman_in:
+        type: journald
+    drop_on_abort: true
+
+  apache_access:
+    description: Apache access logs (combined, vhost_combined, vector, JSON)
+    groups: [adm]
+    sources:
+      apache_access_in:
+        type: file
+        include: [/var/log/apache2/*access*.log]
+    drop_on_abort: true         # drop health checks
+
+  apache_error:
+    description: Apache error logs
+    groups: [adm]
+    sources:
+      apache_error_in:
+        type: file
+        include: [/var/log/apache2/*error*.log]
+
+  php_fpm:
+    description: PHP-FPM master/error log (all versions)
+    groups: [adm]
+    sources:
+      php_fpm_in:
+        type: file
+        include: [/var/log/php*-fpm.log]
+        multiline:
+          start_pattern: '^\[\d{2}-\w{3}-\d{4} \d{2}:\d{2}:\d{2}\]'
+          mode: halt_before
+          condition_pattern: '^\[\d{2}-\w{3}-\d{4} \d{2}:\d{2}:\d{2}\]'
+          timeout_ms: 1000
+
+  php_fpm_slow:
+    description: PHP-FPM slow log (multiline, /var/log/php-fpm/8.*/*.log)
+    groups: [adm]
+    sources:
+      php_fpm_slow_in:
+        type: file
+        include: [/var/log/php-fpm/8.*/*.log]
+        multiline:
+          start_pattern: '^\[\d{2}-\w{3}-\d{4} \d{2}:\d{2}:\d{2}\]\s+\[pool'
+          mode: halt_before
+          condition_pattern: '^\[\d{2}-\w{3}-\d{4} \d{2}:\d{2}:\d{2}\]\s+\[pool'
+          timeout_ms: 1000
+
+  typo3:
+    description: TYPO3 log files (var/log/typo3_*.log and shared/var/log/*.log)
+    groups: [www-data]          # files are usually owned by www-data
+    sources:
+      typo3_in:
+        type: file
+        include:
+          - /var/www/*/var/log/typo3_*.log
+          - /var/www/*/shared/var/log/*.log
+
+  mariadb:
+    description: MariaDB error log incl. Galera (/var/log/mysql/*.log without slow log)
+    groups: [adm]
+    sources:
+      mariadb_in:
+        type: file
+        include: [/var/log/mysql/*.log]
+        exclude:
+          - /var/log/mysql/slow.log
+          - /var/log/mysql/mariadb-slow.log
+
+  mariadb_slow:
+    description: MariaDB slow query log (multiline)
+    groups: [adm]
+    sources:
+      mariadb_slow_in:
+        type: file
+        include:
+          - /var/log/mysql/mariadb-slow.log
+          - /var/log/mysql/slow.log
+        multiline:
+          # a new entry starts with "# Time:" or "# User@Host:"
+          start_pattern: '^# (Time|User@Host):'
+          mode: halt_before
+          condition_pattern: '^# (Time|User@Host):'
+          timeout_ms: 1000
+    drop_on_abort: true         # fragments without Query_time
+
+  galera:
+    description: Galera SST logs from mariabackup (/var/lib/mysql/innobackup.*.log)
+    groups: [adm]
+    sources:
+      galera_in:
+        type: file
+        include: [/var/lib/mysql/innobackup.*.log]
+
+  haproxy:
+    description: HAProxy access log (rsyslog -> /var/log/haproxy.log, option httplog)
+    groups: [adm]
+    # On Debian HAProxy logs to the journal AND via rsyslog to the file.
+    journald_skip: [haproxy]
+    sources:
+      haproxy_in:
+        type: file
+        include: [/var/log/haproxy.log]
+    drop_on_abort: true         # drop health checks
+
+  nginx_access:
+    description: nginx access logs
+    groups: [adm]
+    sources:
+      nginx_access_in:
+        type: file
+        include: [/var/log/nginx/*access*.log]
+    drop_on_abort: true
+
+  nginx_error:
+    description: nginx error logs
+    groups: [adm]
+    sources:
+      nginx_error_in:
+        type: file
+        include: [/var/log/nginx/*error*.log]
+
+  docker:
+    description: stdout/stderr of all Docker containers via the Docker API
+    # WARNING: group docker = access to the Docker API = effectively root.
+    groups: [docker]
+    sources:
+      docker_in:
+        type: docker_logs
+        auto_partial_merge: true   # rejoin lines split at 16 KB
+    drop_on_abort: true
+
+  fail2ban:
+    description: /var/log/fail2ban.log (not with logtarget = SYSTEMD-JOURNAL)
+    groups: [adm]
+    sources:
+      fail2ban_in:
+        type: file
+        include: [/var/log/fail2ban.log]
+
+  apt:
+    description: Package changes (history.log + unattended-upgrades)
+    groups: [adm]
+    sources:
+      apt_history_in:
+        type: file
+        include: [/var/log/apt/history.log]
+        multiline:
+          # one apt run = block from "Start-Date:" up to and including "End-Date:"
+          start_pattern: '^Start-Date:'
+          mode: halt_with
+          condition_pattern: '^End-Date:'
+          timeout_ms: 2000
+      apt_unattended_in:
+        type: file
+        include: [/var/log/unattended-upgrades/unattended-upgrades.log]
+    drop_on_abort: true
+
+  redis:
+    description: Redis server log (debug/verbose is dropped)
+    groups: [adm]
+    sources:
+      redis_in:
+        type: file
+        include: [/var/log/redis/*.log]
+    drop_on_abort: true
+
+  glusterfs:
+    description: GlusterFS (glusterd, bricks, FUSE mounts, cmd_history)
+    # Gluster creates logs with 0600 -> for permissions see README (setfacl ... m::rX)
+    groups: [adm]
+    sources:
+      glusterfs_in:
+        type: file
+        include:
+          - /var/log/glusterfs/*.log
+          - /var/log/glusterfs/bricks/*.log
+        exclude:
+          - /var/log/glusterfs/cli.log     # only echoes CLI calls
+        multiline:
+          start_pattern: '^\['
+          mode: halt_before
+          condition_pattern: '^\['
+          timeout_ms: 1000
+    drop_on_abort: true
+
+  icinga2:
+    description: Icinga 2 main log (error.log would be a duplicate subset)
+    groups: [adm]
+    sources:
+      icinga2_in:
+        type: file
+        include: [/var/log/icinga2/icinga2.log]
+        multiline:
+          start_pattern: '^\[\d{4}-'
+          mode: halt_before
+          condition_pattern: '^\[\d{4}-'
+          timeout_ms: 1000
+    drop_on_abort: true
+
+  sentry:
+    description: Sentry self-hosted (docker compose "sentry-self-hosted")
+    groups: [docker]
+    containers: ["sentry-self-hosted-*"]   # -> docker preset skips them
+    sources:
+      sentry_in:
+        type: docker_logs
+        include_containers: [sentry-self-hosted-]   # prefix
+        auto_partial_merge: true
+    drop_on_abort: true
+
+  firewall:
+    description: Firewall log file (/var/log/firewall)
+    groups: [adm]
+    sources:
+      firewall_in:
+        type: file
+        include: [/var/log/firewall]
+
+  mail:
+    description: Mail log file (/var/log/mail.log, for systems with rsyslog instead of pure journald)
+    groups: [adm]
+    sources:
+      mail_in:
+        type: file
+        include: [/var/log/mail.log]
+
+
+# -----------------------------------------------------------------------------
+# Computed values (do not touch)
+# -----------------------------------------------------------------------------
+
+# Layers merged by name (plugins/filter/vector.py): _default -> main -> _additional.
+_vector_presets_merged: >-
+  {{ [vector_presets_default, vector_presets, vector_presets_additional]
+     | betuxy.toolbox.vector_merge_by_name('vector_presets') }}
+
+# Active presets, fully resolved: built-in definition overlaid with the
+# inventory entry, custom presets validated, disabled ones removed.
+# Each entry: name, builtin (bool), sources, groups, ... (see PRESET_KEYS).
+_vector_presets_active: "{{ _vector_presets_merged | betuxy.toolbox.vector_resolve_presets(_vector_builtin_presets) }}"
+_vector_preset_names: "{{ _vector_presets_active | map(attribute='name') | list }}"
+
+# Extra fields and custom event rules, merged the same way.
+_vector_extra_fields: >-
+  {{ [vector_extra_fields_default, vector_extra_fields, vector_extra_fields_additional]
+     | betuxy.toolbox.vector_merge_by_name('vector_extra_fields') }}
+_vector_tag_rules: >-
+  {{ [vector_tag_rules_default, vector_tag_rules, vector_tag_rules_additional]
+     | betuxy.toolbox.vector_merge_by_name('vector_tag_rules') }}
+
+# Groups the active presets need (03-service filters to existing ones).
+_vector_wanted_groups: >-
+  {{ _vector_presets_active
+     | map(attribute='groups', default=[])
+     | flatten | unique | list }}
+
+# Containers with their own preset -> podman.vrl / docker.vrl skip them.
+_vector_podman_skip: >-
+  {{ _vector_presets_active
+     | map(attribute='containers', default=[])
+     | flatten | unique | list }}
+
+# SYSLOG_IDENTIFIERs an active preset reads from a file -> journald.vrl
+_vector_journald_skip: >-
+  {{ _vector_presets_active
+     | map(attribute='journald_skip', default=[])
+     | flatten | unique | list }}
+
+# Fixed paths on the host.
+_vector_etc_dir: /etc/vector
+_vector_conf_dir: /etc/vector/conf.d
+_vector_vrl_dir: /etc/vector/vrl
+_vector_tls_dir: /etc/vector/tls
+_vector_env_file: /etc/default/vector
+_vector_dropin_dir: /etc/systemd/system/vector.service.d
+_vector_dropin_file: /etc/systemd/system/vector.service.d/10--vector.conf
+
+# Base files: template (templates/) -> destination (relative to /etc/vector).
+_vector_base_templates:
+  - { src: conf.d/00-base.yaml.j2, dest: conf.d/00-base.yaml }
+  - { src: conf.d/10-sink-graylog.yaml.j2, dest: conf.d/10-sink-graylog.yaml }
+  - { src: vrl/heartbeat.vrl.j2, dest: vrl/heartbeat.vrl }
+  - { src: vrl/tags.vrl.j2, dest: vrl/tags.vrl }
+  - { src: vrl/enrich.vrl.j2, dest: vrl/enrich.vrl }

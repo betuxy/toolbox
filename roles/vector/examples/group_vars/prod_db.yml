@@ -1,0 +1,7 @@
+---
+# group_vars/prod_db.yml  -  prod-db-01..03 (MariaDB Galera)
+vector_customer: acme
+
+vector_presets:
+  - name: mariadb
+  - name: mariadb_slow

@@ -1,0 +1,27 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: icinga2)
+{#
+  Maintainer notes (not rendered):
+  icinga2.vrl
+    [2026-11-20 10:00:00 +0100] warning/PluginCheckTask: Check command for object 'x' ...
+    [time] severity/facility: text
+  Severity: debug notice information warning critical
+  Dropped: debug + notice (only present if someone raises the log severity).
+#}
+msg = string(.message) ?? ""
+p, err = parse_regex(msg, r'^\[(?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4})\] (?P<lvl>[a-z]+)/(?P<facility>[^:]+): (?P<text>(?s).*)$')
+if err == null {
+  lvl = string!(p.lvl)
+  if lvl == "debug" || lvl == "notice" {
+    abort
+  }
+  .level     = lvl
+  .component = p.facility
+  .message   = p.text
+  .timestamp = parse_timestamp(p.ts, "%Y-%m-%d %H:%M:%S %z") ?? .timestamp
+}
+
+.service  = "icinga2"
+.log_type = "system"
+.preset   = "icinga2"

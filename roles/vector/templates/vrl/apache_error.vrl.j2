@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: apache_error)
+# Typical line:
+#   [Tue Nov 18 10:00:00.000000 2026] [php:error] [pid 123] [client 203.0.113.7:5555] text
+# tags.vrl reads the level ("error") from "[module:level]".
+# Extract the client IP -> enrich.vrl truncates it (also in .message).
+p, err = parse_regex(string(.message) ?? "", r'\[client (?P<ip>[0-9a-fA-F.:]+):\d+\]')
+if err == null {
+  .client_ip = p.ip
+}
+
+.service  = "apache"
+.log_type = "error"
+.preset   = "apache_error"

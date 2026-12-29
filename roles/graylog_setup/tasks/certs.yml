@@ -1,0 +1,233 @@
+---
+# =============================================================================
+# tasks/certs.yml (betuxy.toolbox.graylog_setup)
+# -----------------------------------------------------------------------------
+# Creates the internal PKI on the controller (root CA, server and client
+# certificates, optional vault encryption) and optionally copies the server
+# certificates to the Graylog host (graylog_tls_deploy_to_host).
+# Needs no running Graylog: "tasks_from: certs.yml" before betuxy.toolbox.graylog_cluster.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. Controller (localhost): manage the PKI
+# -----------------------------------------------------------------------------
+- name: Certs | Ensure PKI directory on the controller
+  ansible.builtin.file:
+    path: "{{ graylog_pki_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  run_once: true
+  tags: [certs, certs_renew, pki]
+
+- name: Certs | Delete existing certificates on force/renew
+  ansible.builtin.file:
+    path: "{{ graylog_pki_dir }}/{{ item }}"
+    state: absent
+  loop:
+    - ca.key
+    - ca.csr
+    - graylog-ca.pem
+    - graylog-server.key
+    - graylog-server.csr
+    - graylog-server.crt
+    - vector-client.key
+    - vector-client.csr
+    - vector-client.crt
+  when: pki_force | default(false) | bool or ('certs_renew' in ansible_run_tags)
+  delegate_to: localhost
+  run_once: true
+  tags: [certs, certs_renew, pki]
+
+- name: Certs | Decrypt keys, check/create everything, encrypt again
+  delegate_to: localhost
+  run_once: true
+  tags: [certs, certs_renew, pki]
+  block:
+    # --- Decrypt existing keys first ---
+    - name: Certs | Find existing private keys on the controller
+      ansible.builtin.find:
+        paths: "{{ graylog_pki_dir }}"
+        patterns: "*.key"
+      register: _existing_keys
+      check_mode: false
+
+    - name: Certs | Check whether the keys are encrypted
+      ansible.builtin.command: "head -n 1 {{ item.path }}"
+      loop: "{{ _existing_keys.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: _key_headers_pre
+      changed_when: false
+      check_mode: false
+
+    - name: Certs | Decrypt private keys for processing
+      ansible.builtin.command: "ansible-vault decrypt {{ item.item.path }}"
+      loop: "{{ _key_headers_pre.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.path | basename }}"
+      when: "'$ANSIBLE_VAULT' in (item.stdout | default(''))"
+      changed_when: false
+      check_mode: false
+      become: false
+      no_log: true
+
+    # --- Internal root CA ---
+    - name: Certs | Create CA private key (if missing)
+      community.crypto.openssl_privatekey:
+        path: "{{ graylog_pki_dir }}/ca.key"
+        type: RSA
+        size: 4096
+        mode: "0600"
+
+    - name: Certs | Create CA CSR
+      community.crypto.openssl_csr:
+        path: "{{ graylog_pki_dir }}/ca.csr"
+        privatekey_path: "{{ graylog_pki_dir }}/ca.key"
+        common_name: "{{ pki_ca_common_name | default('Internal Graylog Root CA') }}"
+        organization_name: "{{ pki_organization | default('Graylog') }}"
+        basic_constraints:
+          - "CA:TRUE"
+        basic_constraints_critical: true
+        key_usage:
+          - keyCertSign
+          - cRLSign
+        key_usage_critical: true
+
+    - name: Certs | Create CA root certificate (valid 10 years)
+      community.crypto.x509_certificate:
+        path: "{{ graylog_pki_dir }}/graylog-ca.pem"
+        csr_path: "{{ graylog_pki_dir }}/ca.csr"
+        privatekey_path: "{{ graylog_pki_dir }}/ca.key"
+        provider: selfsigned
+        selfsigned_not_after: "+3650d"
+
+    # --- Graylog server certificate ---
+    - name: Certs | Create Graylog server private key
+      community.crypto.openssl_privatekey:
+        path: "{{ graylog_pki_dir }}/graylog-server.key"
+        type: RSA
+        size: 2048
+        mode: "0600"
+
+    - name: Certs | Create Graylog server CSR
+      community.crypto.openssl_csr:
+        path: "{{ graylog_pki_dir }}/graylog-server.csr"
+        privatekey_path: "{{ graylog_pki_dir }}/graylog-server.key"
+        common_name: "{{ pki_server_cn | default(inventory_hostname) }}"
+        # All hosts of the play: one certificate valid for every cluster node.
+        subject_alt_name: >-
+          {{
+            pki_server_sans if (pki_server_sans | default([]) | length > 0) else (
+              ansible_play_hosts_all | map('regex_replace', '^', 'DNS:') | list
+              + ansible_play_hosts_all | map('regex_replace', '\\..*$', '') | map('regex_replace', '^', 'DNS:') | list
+              + ['DNS:localhost', 'IP:127.0.0.1']
+            ) | unique
+          }}
+
+    - name: Certs | Sign Graylog server certificate with the CA (5 years)
+      community.crypto.x509_certificate:
+        path: "{{ graylog_pki_dir }}/graylog-server.crt"
+        csr_path: "{{ graylog_pki_dir }}/graylog-server.csr"
+        ownca_path: "{{ graylog_pki_dir }}/graylog-ca.pem"
+        ownca_privatekey_path: "{{ graylog_pki_dir }}/ca.key"
+        provider: ownca
+        ownca_not_after: "+1825d"
+
+    # --- Vector client certificate for mTLS ---
+    - name: Certs | Create Vector client private key
+      community.crypto.openssl_privatekey:
+        path: "{{ graylog_pki_dir }}/vector-client.key"
+        type: RSA
+        size: 2048
+        mode: "0600"
+
+    - name: Certs | Create Vector client CSR
+      community.crypto.openssl_csr:
+        path: "{{ graylog_pki_dir }}/vector-client.csr"
+        privatekey_path: "{{ graylog_pki_dir }}/vector-client.key"
+        common_name: "{{ pki_client_cn | default('vector-client') }}"
+        organization_name: "{{ pki_organization | default('Graylog') }}"
+
+    - name: Certs | Sign Vector client certificate with the CA (5 years)
+      community.crypto.x509_certificate:
+        path: "{{ graylog_pki_dir }}/vector-client.crt"
+        csr_path: "{{ graylog_pki_dir }}/vector-client.csr"
+        ownca_path: "{{ graylog_pki_dir }}/graylog-ca.pem"
+        ownca_privatekey_path: "{{ graylog_pki_dir }}/ca.key"
+        provider: ownca
+        ownca_not_after: "+1825d"
+
+  always:
+    # --- Vault-encrypt the keys on the controller (optional) ---
+    - name: Certs | Remember whether keys were encrypted before
+      ansible.builtin.set_fact:
+        _had_encrypted_keys: >-
+          {{
+            (_key_headers_pre.results | default([])
+             | selectattr('stdout', 'defined')
+             | selectattr('stdout', 'search', '\$ANSIBLE_VAULT')
+             | list | length) > 0
+          }}
+
+    - name: Certs | Find private keys after the run
+      ansible.builtin.find:
+        paths: "{{ graylog_pki_dir }}"
+        patterns: "*.key"
+      register: _keys_post
+      when: graylog_vault_encrypt_keys | default(false) | bool or _had_encrypted_keys
+      check_mode: false
+
+    - name: Certs | Read encryption state of the private keys
+      ansible.builtin.command: "head -n 1 {{ item.path }}"
+      loop: "{{ _keys_post.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: _key_headers_post
+      changed_when: false
+      check_mode: false
+      when: graylog_vault_encrypt_keys | default(false) | bool or _had_encrypted_keys
+
+    - name: Certs | Encrypt private keys with Ansible Vault again
+      ansible.builtin.command: "ansible-vault encrypt {{ item.item.path }}"
+      loop: "{{ _key_headers_post.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.path | basename }}"
+      when:
+        - graylog_vault_encrypt_keys | default(false) | bool or _had_encrypted_keys
+        - "'$ANSIBLE_VAULT' not in (item.stdout | default(''))"
+      changed_when: false
+      check_mode: false
+      become: false
+      no_log: true
+
+
+# -----------------------------------------------------------------------------
+# 2. Graylog host: server certificates for the GELF input (package installs only)
+# -----------------------------------------------------------------------------
+- name: Certs | Create TLS directory on the Graylog host
+  ansible.builtin.file:
+    path: "{{ graylog_tls_dir_host }}"
+    state: directory
+    owner: "{{ graylog_user | default('graylog') }}"
+    group: "{{ graylog_group | default('graylog') }}"
+    mode: "0755"
+  when: graylog_tls_deploy_to_host | bool
+  tags: [certs, certs_renew, pki]
+
+- name: Certs | Copy server certificates to the Graylog host
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ graylog_tls_dir_host }}/{{ item.dest }}"
+    owner: "{{ graylog_user | default('graylog') }}"
+    group: "{{ graylog_group | default('graylog') }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: "{{ graylog_pki_dir }}/graylog-server.crt", dest: "server.pem", mode: "0644" }
+    - { src: "{{ graylog_pki_dir }}/graylog-server.key", dest: "server.key", mode: "0644" }
+    - { src: "{{ graylog_pki_dir }}/graylog-ca.pem",     dest: "ca.pem",     mode: "0644" }
+  loop_control:
+    label: "{{ item.dest }}"
+  no_log: "{{ item.dest.endswith('.key') }}"
+  when: graylog_tls_deploy_to_host | bool
+  tags: [certs, certs_renew, pki]

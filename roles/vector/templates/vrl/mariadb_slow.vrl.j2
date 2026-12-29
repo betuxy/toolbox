@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: mariadb_slow)
+# The multiline rule delivers "# Time: ..." lines and the file header
+# ("mariadbd, Version ... started with") as separate chunks -> without
+# Query_time it is not an entry -> drop.
+msg = string(.message) ?? ""
+p, err = parse_regex(msg, r'Query_time: (?P<qt>[0-9.]+)\s+Lock_time: (?P<lt>[0-9.]+)\s+Rows_sent: (?P<rs>\d+)\s+Rows_examined: (?P<re>\d+)')
+if err != null {
+  abort
+}
+# Numbers -> sortable/aggregatable in Graylog ("all queries > 5 s")
+.query_time    = to_float(p.qt) ?? 0.0
+.lock_time     = to_float(p.lt) ?? 0.0
+.rows_sent     = to_int(p.rs) ?? 0
+.rows_examined = to_int(p.re) ?? 0
+
+u, err = parse_regex(msg, r'# User@Host: (?P<user>[^\[\s]+)')
+if err == null { .db_user = u.user }
+s, err = parse_regex(msg, r'Schema: (?P<schema>\S+)')
+if err == null { .db_schema = s.schema }
+# Time of the query instead of the time it was read
+t, err = parse_regex(msg, r'SET timestamp=(?P<ts>\d+);')
+if err == null { .timestamp = from_unix_timestamp(to_int(t.ts) ?? 0) ?? .timestamp }
+
+.service  = "mariadb"
+.log_type = "slowquery"
+.preset   = "mariadb_slow"

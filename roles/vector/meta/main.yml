@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: vector
+  namespace: betuxy
+  author: betuxy
+  description: >-
+    Vector (apt + systemd) with selectable log presets -> Graylog (GELF),
+    config rendered entirely from Jinja2 templates
+  license: MIT-0
+  # Tested with ansible-core 2.20 (requirements.txt)
+  min_ansible_version: "2.20"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags:
+    - vector
+    - logging
+    - graylog
+    - gelf
+
+dependencies: []

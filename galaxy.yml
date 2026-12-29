@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT-0
+---
+namespace: betuxy
+name: toolbox
+version: 1.0.0
+readme: README.md
+authors:
+  - betuxy
+description: >-
+  Roles and plugins for running self-hosted Linux infrastructure, including a
+  complete logging platform with Graylog and Vector
+license:
+  - MIT-0
+tags:
+  - infrastructure
+  - linux
+  - logging
+  - monitoring
+  - graylog
+  - vector
+  - gelf
+  - podman
+  - mongodb
+  - terraform
+dependencies:
+  ansible.posix: ">=2.0.0"
+  community.crypto: ">=3.0.0"
+  community.general: ">=12.0.0"
+  containers.podman: ">=1.19.0"
+repository: https://github.com/betuxy/toolbox
+documentation: https://github.com/betuxy/toolbox/tree/main/docs
+homepage: https://github.com/betuxy/toolbox
+issues: https://github.com/betuxy/toolbox/issues
+
+# "ansible-galaxy collection build" does not read .gitignore: everything that
+# must not end up in the published archive (secrets!) has to be listed here too.
+build_ignore:
+  - .gitignore
+  - AGENTS.md
+  - CLAUDE.md
+  - SKILL.md
+  - .ansible
+  - ansible-venv
+  - "*.tar.gz"
+  - "*.tfstate*"
+  - "*.key"
+  - "*/__pycache__"
+  - roles/graylog_cluster/tests/proxmox/.ssh
+  - roles/graylog_cluster/tests/proxmox/secrets.yml
+  - roles/graylog_cluster/tests/proxmox/files
+  - roles/graylog_setup/files

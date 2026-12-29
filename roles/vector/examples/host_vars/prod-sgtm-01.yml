@@ -1,0 +1,68 @@
+---
+# host_vars/prod-sgtm-01.yml
+# Server-Side Google Tag Manager (Podman container "sgtm").
+# sGTM writes JSON in Cloud Logging format, requests with "httpRequest":
+#   {"severity":"INFO","message":"Request processed",
+#    "httpRequest":{"requestMethod":"POST","requestUrl":"/g/collect?v=2&tid=G-..",
+#                   "status":204,"latency":"0.012s","remoteIp":"203.0.113.7",...}}
+# Dropped: liveness/readiness probes (vector_healthcheck_paths), DEBUG.
+# Privacy: remoteIp -> client_ip (truncated by the role), query string is cut off.
+vector_customer: acme
+
+vector_healthcheck_paths:
+  - /healthz
+
+vector_presets_additional:
+  - name: sgtm
+    description: Server-Side Google Tag Manager (Podman container "sgtm")
+    groups: [systemd-journal]
+    containers: [sgtm]
+    sources:
+      sgtm_in:
+        type: journald
+        include_matches:
+          CONTAINER_NAME: [sgtm]
+    drop_on_abort: true
+    vrl: |
+      lvl = to_int(string(.PRIORITY) ?? "6") ?? 6
+      msg = string(.message) ?? ""
+      . = { "message": msg, "timestamp": .timestamp }
+
+      j, err = parse_json(msg)
+      if err == null && is_object(j) {
+        jo = object!(j)
+        sev = downcase(string(jo.severity) ?? "")
+        if sev == "debug" {
+          abort
+        }
+        if sev != "" { .level = sev } else { .level = lvl }
+        .message = string(jo.message) ?? msg
+        r = object(jo.httpRequest) ?? {}
+        if r != {} {
+          url = string(r.requestUrl) ?? ""
+          path = string(split(url, "?")[0]) ?? url
+          if includes({{ vector_healthcheck_paths | to_json }}, path) {
+            abort
+          }
+          .method    = r.requestMethod
+          .path      = path
+          .status    = to_int(r.status) ?? null
+          .client_ip = r.remoteIp
+          .agent     = r.userAgent
+          lat = string(r.latency) ?? ""
+          if ends_with(lat, "s") {
+            .duration_ms = round((to_float(slice!(lat, 0, length(lat) - 1)) ?? 0.0) * 1000.0, precision: 1)
+          }
+          .log_type = "access"
+        }
+      } else {
+        .level = lvl
+      }
+      . = compact(.)
+
+      .service        = "sgtm"
+      .container_name = "sgtm"
+      if !exists(.log_type) { .log_type = "app" }
+      .category       = "web"
+      .preset         = "sgtm"
+      .stream         = "sgtm"

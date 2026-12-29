@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# =============================================================================
+# Inputs (GELF TCP for betuxy.toolbox.vector)
+# =============================================================================
+
+{% for item in graylog_inputs %}
+{% set _slug = item.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+resource "graylog_input" "input_{{ _slug }}" {
+  title  = {{ item.title | to_json }}
+  type   = {{ (item.type | default('org.graylog2.inputs.gelf.tcp.GELFTCPInput')) | to_json }}
+  global = {{ item.global | default(true) | bool | to_json }}
+
+  configuration = jsonencode({
+    bind_address              = "{{ item.configuration.bind_address if item.configuration is defined and item.configuration.bind_address is defined else '0.0.0.0' }}"
+    port                      = {{ item.port | int }}
+    recv_buffer_size          = 1048576
+    number_worker_threads     = 2
+    tcp_keepalive             = false
+    use_null_delimiter        = true
+    max_message_size          = 2097152
+    decompress_size_limit     = 8388608
+    charset_name              = "UTF-8"
+    tls_enable                = {{ ((item.tls_cert_file | default('')) | length > 0) | to_json }}
+    tls_cert_file             = {{ (item.tls_cert_file | default('')) | to_json }}
+    tls_key_file              = {{ (item.tls_key_file | default('')) | to_json }}
+    tls_client_auth           = {{ ('required' if (item.tls_client_ca_file | default('')) | length > 0 else 'disabled') | to_json }}
+    tls_client_auth_cert_file = {{ (item.tls_client_ca_file | default('')) | to_json }}
+  })
+}
+
+{% endfor %}

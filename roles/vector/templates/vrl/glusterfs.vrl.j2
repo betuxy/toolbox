@@ -1,0 +1,67 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: glusterfs)
+{#
+  Maintainer notes (not rendered):
+  glusterfs.vrl
+  Normal line (glusterd, bricks, FUSE mount):
+    [2026-11-20 10:00:00.123456 +0000] W [MSGID: 106061] [file.c:12:function] 0-management: text
+    Level: T trace, D debug, I info, N notice, W warning, E error, C critical, A alert, M emerg
+  cmd_history.log (every "gluster ..." command):
+    [2026-11-20 10:00:00.123456 +0000]  : volume start gv0 : SUCCESS
+
+  Dropped:
+    - trace/debug
+    - successful read-only CLI commands (volume status/info/list,
+      peer status, pool list, get-state ...) - monitoring calls these every
+      minute and they change nothing
+    - glusterd's routine info lines for exactly these queries ("Received ... req")
+#}
+msg = string(.message) ?? ""
+file = string(.file) ?? ""
+
+if ends_with(file, "/cmd_history.log") {
+  # (?s): on errors Gluster appends follow-up lines ("Did you mean ...")
+  c, err = parse_regex(msg, r'(?s)^\[(?P<ts>[^\]]+)\]\s+:\s+(?P<cmd>.*?)\s+:\s+(?P<result>SUCCESS|FAILED.*)$')
+  if err != null {
+    abort
+  }
+  cmd = string!(c.cmd)
+  ok = c.result == "SUCCESS"
+  readonly = match(cmd, r'^(?:volume (?:status|info|list|get|heal \S+ info|profile \S+ info|quota \S+ list|top )|peer status|pool list|get-state|system:: (?:uuid get|getspec)|snapshot (?:list|info|status))')
+  if ok && readonly {
+    abort
+  }
+  .gluster_command = cmd
+  .message  = "gluster " + cmd + " : " + replace(string!(c.result), "\n", " ")
+  .level    = if ok { "notice" } else { "error" }
+  .event    = if ok { "gluster_command" } else { "gluster_command_failed" }
+  .category = "system"
+  .log_type = "audit"
+  .timestamp = parse_timestamp(c.ts, "%Y-%m-%d %H:%M:%S%.6f %z") ?? .timestamp
+} else {
+  p, err = parse_regex(msg, r'^\[(?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+(?: [+-]\d{4})?)\] (?P<lvl>[TDINWECAM]) (?:\[MSGID: (?P<msgid>\d+)\] )?\[(?P<src>[^\]]+)\] (?P<comp>[^:\s]+): (?P<text>(?s).*)$')
+  if err == null {
+    lvl = string!(p.lvl)
+    if lvl == "T" || lvl == "D" {
+      abort
+    }
+    text = string!(p.text)
+    if lvl == "I" && match(text, r'^Received (?:status|get|heal|cli list|list|get vol|info) .*req') {
+      abort
+    }
+    .level = get({"I": "info", "N": "notice", "W": "warning", "E": "error", "C": "crit", "A": "alert", "M": "emerg"}, [lvl]) ?? "info"
+    .message   = text
+    .component = p.comp
+    .gluster_source = p.src
+    if p.msgid != null { .gluster_msgid = to_int(p.msgid) ?? null }
+    ts = string!(p.ts)
+    .timestamp = parse_timestamp(ts, "%Y-%m-%d %H:%M:%S%.6f %z") ?? parse_timestamp(ts, "%Y-%m-%d %H:%M:%S%.6f") ?? .timestamp
+  }
+  .log_type = "system"
+}
+
+# Which part: glusterd / brick / mount (FUSE client)
+.gluster_log = if ends_with(file, "/glusterd.log") { "glusterd" } else if contains(file, "/bricks/") { "brick" } else if ends_with(file, "/cmd_history.log") { "cli" } else { "client" }
+.service  = "glusterfs"
+.preset   = "glusterfs"

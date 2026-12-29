@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+# =============================================================================
+# Pipelines (sender check / anti-spoofing)
+# =============================================================================
+
+{% if graylog_sender_ips | length > 0 %}
+resource "graylog_pipeline_rule" "sender_check" {
+  description = {{ graylog_sender_check_title | to_json }}
+  source      = <<-EOT
+{{ _gl_sender_rule }}
+  EOT
+}
+
+resource "graylog_pipeline" "sender_check" {
+  title       = {{ graylog_sender_check_title | to_json }}
+  description = "Absender-IP gegen Hostnamen pruefen"
+  source      = <<-EOT
+{{ _gl_sender_pipeline }}
+  EOT
+}
+
+{% for st in graylog_streams %}
+resource "graylog_pipeline_connection" "pipe_conn_{{ st.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower }}" {
+  stream_id    = graylog_stream.stream_{{ st.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower }}.id
+  pipeline_ids = [graylog_pipeline.sender_check.id]
+}
+{% endfor %}
+{% endif %}

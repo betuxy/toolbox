@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: mariadb)
+
+# Galera writes with the prefix "WSREP:". Separate component -> in Graylog
+# you can alert specifically on cluster events (node join/leave, SST).
+if match(string(.message) ?? "", r'WSREP') {
+  .component = "galera"
+}
+
+.service  = "mariadb"
+.log_type = "error"
+.preset   = "mariadb"

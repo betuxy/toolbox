@@ -1,0 +1,29 @@
+---
+# The node containers are themselves rootless: only 65536 UIDs exist inside
+# them. useradd's default subordinate range (100000+) would be outside, so
+# the range for user graylog is moved below 65536 BEFORE the role creates it.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Prepare | Place subordinate ID range inside the node's user namespace
+      ansible.builtin.lineinfile:
+        path: /etc/login.defs
+        regexp: "^#?\\s*{{ item.key }}\\s"
+        line: "{{ item.key }} {{ item.value }}"
+      loop: "{{ _subids | dict2items }}"
+      vars:
+        _subids:
+          SUB_UID_MIN: 10000
+          SUB_UID_MAX: 65535
+          SUB_UID_COUNT: 55000
+          SUB_GID_MIN: 10000
+          SUB_GID_MAX: 65535
+          SUB_GID_COUNT: 55000
+
+    # become_user to the unprivileged user goes through sudo.
+    - name: Prepare | Install sudo
+      ansible.builtin.apt:
+        name: sudo
+        update_cache: true
+        cache_valid_time: 3600

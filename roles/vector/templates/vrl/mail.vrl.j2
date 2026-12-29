@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: mail)
+
+# Parse the syslog header of /var/log/mail.log (e.g. "Nov 25 10:00:00 host postfix/smtp[123]: ...")
+p, err = parse_syslog(string(.message) ?? "")
+if err == null {
+  if exists(p.appname) { .service = p.appname }
+  if exists(p.message) { .message = p.message }
+  if exists(p.timestamp) { .timestamp = p.timestamp }
+}
+
+if !exists(.service) { .service = "mail" }
+.category = "mail"
+.log_type = "mail"
+.preset   = "mail"

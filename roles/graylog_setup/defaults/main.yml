@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: MIT-0
+---
+# =============================================================================
+# defaults/main.yml (betuxy.toolbox.graylog_setup)
+# -----------------------------------------------------------------------------
+# Graylog 7.x as Code via Terraform (Ultrafenrir/graylog Provider)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# PKI & TLS
+# -----------------------------------------------------------------------------
+graylog_generate_certs: true
+graylog_vault_encrypt_keys: false
+graylog_pki_dir: "{{ playbook_dir }}/files/cert"
+graylog_tls_dir_host: "/etc/graylog/tls"
+# Copy the certificates to graylog_tls_dir_host on the Graylog host (Graylog
+# installed as a package). Set to false with betuxy.toolbox.graylog_cluster: that role
+# mounts the files from graylog_pki_dir into the container itself
+# (graylog_cluster_server_tls_files, same path /etc/graylog/tls).
+graylog_tls_deploy_to_host: true
+# SANs of the server certificate. Empty = all hosts of the play (FQDN + short
+# name), localhost and 127.0.0.1. For a cluster behind a load balancer or
+# round-robin DNS give the full list including that name, e.g.
+# ['DNS:graylog.example.net', 'DNS:graylog-01.example.net', ...]
+pki_server_sans: []
+pki_force: false
+
+# -----------------------------------------------------------------------------
+# API access
+# -----------------------------------------------------------------------------
+# The API calls run on the controller (delegate_to: localhost), so this is the
+# address of the Graylog host (single instance), a cluster node or the load
+# balancer - not 127.0.0.1.
+graylog_api_url: "http://{{ ansible_host | default(inventory_hostname) }}:9000/api"
+graylog_api_user: ""
+graylog_api_password: ""
+graylog_api_validate_certs: true
+graylog_api_ca_path: ""          # own CA for https
+
+# -----------------------------------------------------------------------------
+# Terraform
+# -----------------------------------------------------------------------------
+graylog_tf_dir: "{{ playbook_dir }}/files/terraform"
+graylog_tf_provider_source: "Ultrafenrir/graylog"
+graylog_tf_provider_version: "~> 0.5"
+graylog_tf_auth_method: "basic_userpass"    # basic_userpass | token | bearer
+graylog_tf_binary_path: ""                  # empty = search PATH (terraform, then tofu)
+# Install the provider from its GitHub release instead of a registry.
+# auto = only with OpenTofu (the provider is not in registry.opentofu.org).
+graylog_tf_provider_from_github: auto       # auto | true | false
+graylog_tf_provider_github_repo: Ultrafenrir/terraform-provider-graylog
+graylog_tf_provider_github_version: "0.5.11"
+graylog_tf_state: "present"                 # present | absent
+graylog_tf_force_init: true
+
+# -----------------------------------------------------------------------------
+# Inputs (GELF TCP for betuxy.toolbox.vector)
+# -----------------------------------------------------------------------------
+# Default: GELF TCP on 12201 without TLS - matches the defaults of betuxy.toolbox.vector
+# (vector_graylog_port: 12201, vector_graylog_tls: false) and betuxy.toolbox.graylog_cluster
+# (graylog_cluster_input_ports contains 12201/tcp). Inputs are global, so they run
+# on every cluster node. TLS/mTLS: see README.
+graylog_inputs:
+  - title: "Vector GELF TCP"
+    port: 12201
+
+# -----------------------------------------------------------------------------
+# Index sets (retention is set per index set)
+# -----------------------------------------------------------------------------
+graylog_index_sets:
+  - { title: security,   index_prefix: toolbox-security,   retention_days: 365, description: "Security-Stream, Nachweis" }
+  - { title: web-access, index_prefix: toolbox-web-access, retention_days: 14,  description: "Access-Logs, viel Volumen, personenbezogen" }
+  - { title: apps,       index_prefix: toolbox-apps,       retention_days: 30,  description: "Anwendungen, eigene Feldtypen" }
+  - { title: heartbeat,  index_prefix: toolbox-heartbeat,  retention_days: 7,   description: "nur: lebt der Host" }
+
+graylog_default_index_set_retention_days: 90
+
+# -----------------------------------------------------------------------------
+# Streams
+# -----------------------------------------------------------------------------
+graylog_streams:
+  - title: Security
+    index_set: security
+    rules: [{ field: category, value: security }]
+  - title: Web Access
+    index_set: web-access
+    rules: [{ field: log_type, value: access }]
+  - title: Web Errors
+    rules: [{ field: category, value: web }, { field: log_type, value: access, inverted: true }]
+  - title: Datenbank
+    rules: [{ field: category, value: database }]
+  - title: Mail
+    rules: [{ field: category, value: mail }]
+  - title: System
+    rules: [{ field: category, value: system }, { field: event, value: heartbeat, inverted: true }]
+  - title: Apps
+    index_set: apps
+    rules: [{ field: category, value: app }]
+  - title: Heartbeat
+    index_set: heartbeat
+    rules: [{ field: event, value: heartbeat }]
+  - title: Sentry
+    index_set: apps
+    rules: [{ field: stream, value: sentry }]
+  - title: sGTM
+    index_set: web-access
+    rules: [{ field: stream, value: sgtm }]
+
+# -----------------------------------------------------------------------------
+# Notifications
+# -----------------------------------------------------------------------------
+graylog_notifications: []
+
+graylog_notify:
+  high: []
+  medium: []
+  low: []
+
+graylog_url_allowlist: []
+
+# -----------------------------------------------------------------------------
+# Alerts (event definitions)
+# -----------------------------------------------------------------------------
+graylog_alerts:
+  - { title: "Backup fehlgeschlagen",     query: "event:backup_failed",                       condition: "count() > 0",  group_by: [source, unit_name], window: 5m,  priority: high }
+  - { title: "OOM-Killer",                query: "event:oom_kill",                            condition: "count() > 0",  group_by: [source, process],   window: 5m,  priority: high }
+  - { title: "Platte voll",               query: "event:disk_full",                           condition: "count() > 0",  group_by: [source],            window: 5m,  priority: high }
+  - { title: "Dienst ausgefallen",        query: "event:unit_failed AND env:prod",            condition: "count() > 0",  group_by: [source, unit_name], window: 5m,  priority: high }
+  - { title: "Galera nicht primaer",      query: "event:galera_non_primary",                  condition: "count() > 0",  group_by: [source],            window: 1m,  priority: high }
+  - { title: "Zertifikat nicht erneuert", query: "event:cert_renew_failed",                   condition: "count() > 0",  group_by: [source, cert_name], window: 1h,  every: 10m, priority: medium }
+  - { title: "5xx-Haeufung",              query: "status_class:5xx AND env:prod",             condition: "count() > 50", group_by: [site],              window: 5m,  priority: high }
+  - { title: "Website langsam",           query: "log_type:access AND env:prod",              condition: "avg(duration_ms) > 2000", group_by: [site],   window: 10m, priority: medium }
+  - { title: "PHP Fatal",                 query: "event:php_fatal AND env:prod",              condition: "count() > 5",  group_by: [source],            window: 10m, priority: medium }
+  - { title: "PHP-FPM am Limit",          query: "event:fpm_max_children",                    condition: "count() > 0",  group_by: [source],            window: 15m, priority: medium }
+  - { title: "TYPO3-Fehler",              query: "service:typo3 AND level:<=3 AND env:prod",  condition: "count() > 20", group_by: [source, site],      window: 10m, priority: medium }
+  - { title: "SSH Brute-Force",           query: "event:(ssh_login_failed OR ssh_invalid_user)", condition: "count() > 30", group_by: [source],         window: 10m, priority: medium }
+  - { title: "Root-Login per SSH",        query: "event:ssh_login_success AND user:root",     condition: "count() > 0",  group_by: [source, client_ip], window: 5m,  priority: medium }
+  - { title: "sudo-Fehlversuche",         query: "event:sudo_auth_failed",                    condition: "count() > 3",  group_by: [source, user],      window: 10m, priority: medium }
+  - { title: "DB-Zugriff verweigert",     query: "event:db_access_denied",                    condition: "count() > 10", group_by: [source, user],      window: 10m, priority: medium }
+  - { title: "Mails haengen",             query: "event:mail_deferred",                       condition: "count() > 50", group_by: [source],            window: 1h,  every: 5m, priority: medium }
+  - { title: "Mails bouncen",             query: "event:mail_bounced",                        condition: "count() > 20", group_by: [source],            window: 1h,  every: 5m, priority: low }
+  - { title: "SMTP-Login-Angriff",        query: "event:mail_auth_failed",                    condition: "count() > 20", group_by: [source],            window: 10m, priority: medium }
+  - { title: "Auto-Update kaputt",        query: "event:unattended_upgrade_error",            condition: "count() > 0",  group_by: [source],            window: 1h,  every: 10m, priority: low }
+  - { title: "Kritisch, Sammel-Alert",    query: "level:<=2 AND env:prod",                    condition: "count() > 0",  group_by: [source, service],   window: 5m,  priority: high }
+  - { title: "Logs gehen verloren",       query: "event:vector_file_unreadable",              condition: "count() > 0",  group_by: [source, unreadable_file], window: 15m, priority: high }
+  - { title: "Web-VM aus dem LB",         query: "event:lb_backend_down AND env:prod",        condition: "count() > 0",  group_by: [source, server],    window: 1m,  priority: high }
+  - { title: "Keine Web-VM mehr",         query: "event:lb_no_backend",                       condition: "count() > 0",  group_by: [source, backend],   window: 1m,  priority: high }
+  - { title: "Monitoring kann nicht alarmieren", query: "event:icinga_notification_failed",   condition: "count() > 0",  group_by: [source],            window: 15m, priority: high }
+  - { title: "Gluster Split-Brain/Quorum", query: "event:(gluster_split_brain OR gluster_quorum_lost)", condition: "count() > 0", group_by: [source],    window: 5m,  priority: high }
+  - { title: "Gluster Peer/Brick weg",    query: "event:(gluster_peer_disconnected OR gluster_brick_disconnected) AND env:prod", condition: "count() > 0", group_by: [source], window: 5m, priority: medium }
+  - { title: "Redis kann nicht speichern", query: "event:redis_save_failed",                  condition: "count() > 0",  group_by: [source],            window: 15m, priority: medium }
+  - { title: "VPN Brute-Force",           query: "event:(vpn_auth_failed OR vpn_tls_failed)", condition: "count() > 20", group_by: [client_ip],         window: 10m, priority: medium }
+  - { title: "Sentry selbst kaputt",      query: "service:sentry AND level:<=3",              condition: "count() > 20", group_by: [sentry_component],  window: 10m, priority: low }
+
+graylog_alerts_extra: []
+
+# -----------------------------------------------------------------------------
+# Alerts per host
+# -----------------------------------------------------------------------------
+graylog_heartbeat_hosts: "{{ groups['all'] | default([]) | difference(graylog_heartbeat_exclude) }}"
+graylog_heartbeat_exclude: []
+graylog_heartbeat_window: 5m
+
+graylog_backup_hosts: []
+graylog_backup_window: 26h
+
+# -----------------------------------------------------------------------------
+# Sender check (pipeline)
+# -----------------------------------------------------------------------------
+graylog_sender_ips: {}
+graylog_sender_check_title: "Absender pruefen"
+
+# -----------------------------------------------------------------------------
+# Dashboards (6 standard dashboards for the Graylog 7.x Views API)
+# -----------------------------------------------------------------------------
+graylog_dashboards_enabled: true
+graylog_prune_dashboards: true
+
+graylog_dashboards:
+  - title: Web
+    description: Requests, Antwortzeiten, Fehler je Website
+    widgets:
+      - { title: "Requests nach Statusklasse", type: line, query: "log_type:access", split_by: [status_class] }
+      - { title: "Websites: Requests, Antwortzeit", type: table, query: "log_type:access AND _exists_:site", group_by: [site], series: ["count()", "avg(duration_ms)", "percentile(duration_ms,95)"] }
+      - { title: "Top Pfade mit 5xx", type: table, query: "status_class:5xx", group_by: [service, path] }
+      - { title: "Top Pfade mit 404 (Scanner, kaputte Links)", type: table, query: "status:404", group_by: [path] }
+      - { title: "Top User-Agents", type: table, query: "log_type:access", group_by: [agent] }
+      - { title: "Loadbalancer: Backends weg/da", type: table, query: "event:(lb_backend_down OR lb_backend_up OR lb_no_backend)", group_by: [source, server, event] }
+      - { title: "Web-Fehler (Apache, PHP, TYPO3, nginx)", type: messages, query: "category:web AND NOT log_type:access", fields: [timestamp, source, site, service, severity, message] }
+
+  - title: Security
+    description: Logins, sudo, fail2ban, VPN
+    widgets:
+      - { title: "Angriffe ueber die Zeit", type: line, query: "event:(ssh_login_failed OR ssh_invalid_user OR mail_auth_failed OR vpn_auth_failed OR vpn_tls_failed)", split_by: [event] }
+      - { title: "Probierte Benutzernamen (SSH)", type: table, query: "event:(ssh_login_failed OR ssh_invalid_user)", group_by: [user] }
+      - { title: "fail2ban-Bans je Jail", type: bar, query: "event:f2b_ban", group_by: [jail] }
+      - { title: "Gebannte Netze (gekuerzt)", type: table, query: "event:f2b_ban", group_by: [client_ip], limit: 20 }
+      - { title: "VPN-Logins", type: table, query: "event:vpn_connect", group_by: [user, client_ip] }
+      - { title: "Erfolgreiche SSH-Logins", type: messages, query: "event:ssh_login_success", fields: [timestamp, source, user, client_ip] }
+      - { title: "sudo-Kommandos", type: messages, query: "event:sudo_command", fields: [timestamp, source, user, target_user, sudo_command] }
+
+  - title: Datenbank
+    description: MariaDB/Galera, Slow-Queries, Redis
+    widgets:
+      - { title: "Slow-Queries ueber die Zeit", type: line, query: "event:slow_query", series: ["count()", "max(query_time)"] }
+      - { title: "Slow-Queries je Schema/User", type: table, query: "event:slow_query", group_by: [db_schema, db_user], series: ["count()", "avg(query_time)", "max(rows_examined)"] }
+      - { title: "Zugriff verweigert", type: table, query: "event:db_access_denied", group_by: [source, user] }
+      - { title: "Redis-Ereignisse", type: table, query: "service:redis AND level:<=4", group_by: [source, event] }
+      - { title: "Galera", type: messages, query: "event:(galera_state_change OR galera_non_primary)", fields: [timestamp, source, galera_to, message] }
+
+  - title: System und Wartung
+    description: Ausfaelle, Patch-Stand, Backups, Zertifikate, Speicher
+    widgets:
+      - { title: "Heartbeat (10 min) - Host Alive / Uptime", type: table, query: "event:heartbeat", group_by: [source], series: ["count()", "latest(uptime_seconds)"], timerange: 10m, limit: 200 }
+      - { title: "Severity ueber die Zeit", type: area, query: "NOT event:heartbeat", split_by: [severity] }
+      - { title: "Ausfaelle (OOM, Units, Platte, Segfault, Logs fehlen)", type: messages, query: "event:(oom_kill OR unit_failed OR disk_full OR segfault OR vector_file_unreadable)", fields: [timestamp, source, event, unit_name, process, unreadable_file, message] }
+      - { title: "Patch-Stand", type: table, query: "event:(pkg_upgrade OR pkg_install OR unattended_upgrade)", group_by: [source], series: ["count()", "latest(timestamp)", "sum(apt_packages_count)"], timerange: 30d, limit: 200 }
+      - { title: "Backups", type: table, query: "event:(backup_success OR backup_failed)", group_by: [source, unit_name, event], series: ["count()", "latest(timestamp)"], timerange: 7d, limit: 200 }
+      - { title: "GlusterFS", type: table, query: "service:glusterfs AND (level:<=4 OR log_type:audit)", group_by: [source, event] }
+      - { title: "Icinga", type: messages, query: "service:icinga2 AND level:<=4", fields: [timestamp, source, event, icinga_object, message] }
+      - { title: "Zertifikate", type: messages, query: "event:(cert_renew_failed OR cert_renewed)", fields: [timestamp, source, event, cert_name] }
+
+  - title: Mail
+    widgets:
+      - { title: "Mails ueber die Zeit", type: line, query: "event:(mail_sent OR mail_deferred OR mail_bounced OR mail_rejected)", split_by: [event] }
+      - { title: "Top Empfaenger-Domains bei Bounces", type: table, query: "event:mail_bounced", group_by: [mail_to_domain] }
+      - { title: "Zurueckgewiesen / Auth-Fehler", type: table, query: "event:(mail_rejected OR mail_auth_failed)", group_by: [source, client_ip] }
+
+  - title: Apps und Container
+    description: Container (podman/docker), Sentry, sGTM, JSON-Apps
+    widgets:
+      - { title: "Fehler je Dienst/Image", type: table, query: "category:app AND level:<=3", group_by: [service, container_image] }
+      - { title: "Sentry: Fehler je Komponente", type: bar, query: "service:sentry AND level:<=4", group_by: [sentry_component] }
+      - { title: "sGTM: Requests und Antwortzeit", type: line, query: "service:sgtm AND log_type:access", series: ["count()", "avg(duration_ms)"] }
+      - { title: "Neueste App-Fehler", type: messages, query: "category:app AND level:<=3", fields: [timestamp, source, service, severity, message] }
+
+graylog_dashboards_extra: []

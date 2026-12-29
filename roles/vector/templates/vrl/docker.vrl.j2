@@ -1,0 +1,33 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: docker)
+
+name = string(.container_name) ?? ""
+
+# Skip containers that have their own preset (like podman.vrl).
+# An entry "prefix-*" matches all containers starting with it
+# (e.g. a whole docker-compose project).
+{% set _exact = _vector_podman_skip | reject('match', '.+\\*$') | list %}
+{% set _prefix = _vector_podman_skip | select('match', '.+\\*$') | map('regex_replace', '\\*$', '') | list %}
+# Inserted by Ansible: exact {{ _exact | to_json }}, prefix {{ _prefix | to_json }}
+skipped = {{ ('includes(' ~ (_exact | to_json) ~ ', name)') if _exact else 'false' }}
+{% for pre in _prefix %}
+if starts_with(name, {{ pre | to_json }}) { skipped = true }
+{% endfor %}
+if name == "" || name == "vector" || skipped {
+  abort
+}
+
+image  = string(.image) ?? ""
+stream = string(.stream) ?? ""
+
+# Keep only the needed fields (labels, IDs etc. bloat Graylog).
+. = { "message": .message, "timestamp": .timestamp }
+
+.service         = name
+.container_name  = name
+.container_image = image
+# stderr is more likely an error; JSON may provide a more precise level (tags.vrl)
+.level           = if stream == "stderr" { 4 } else { 6 }
+.log_type        = "app"
+.preset          = "docker"

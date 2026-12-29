@@ -1,0 +1,181 @@
+---
+# =============================================================================
+# defaults/main.yml  (graylog_cluster)
+# -----------------------------------------------------------------------------
+# Every node of the cluster runs one rootless Podman pod (user "graylog") with
+# three containers: MongoDB (replica set member), Graylog Data Node and Graylog
+# server. All resources are Quadlet files, networking is pasta.
+# Secrets (passwords, keyfile) are REQUIRED - put them into an Ansible Vault.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Cluster topology
+# -----------------------------------------------------------------------------
+
+# Inventory group that contains ALL nodes: one node = single instance,
+# an odd number >= 3 = cluster. Everything else stays the same.
+graylog_cluster_group: graylog_cluster
+
+# Node that bootstraps the cluster on the very first run: initiates the MongoDB
+# replica set, creates the MongoDB users, is the static Graylog leader and lets
+# Graylog create the self-signed CA for the Data Nodes.
+graylog_cluster_bootstrap_node: "{{ groups[graylog_cluster_group] | first }}"
+
+# Address under which this node is reachable by the OTHER nodes (FQDN
+# recommended: it ends up in the Data Node certificates). Set per host.
+graylog_cluster_node_address: "{{ ansible_host | default(inventory_hostname) }}"
+
+# Short, unique node name (OpenSearch node name of the Data Node).
+graylog_cluster_node_name: "{{ inventory_hostname_short }}"
+
+# -----------------------------------------------------------------------------
+# Unprivileged user
+# -----------------------------------------------------------------------------
+
+graylog_cluster_user: graylog
+# Home directory, created together with the user (useradd -m). Its parent
+# directory (e.g. /var/home) is created first if it does not exist.
+graylog_cluster_user_home: /var/home/graylog
+
+# Login shell. With bash the role adds helpers to ~/.bashrc (gl-status,
+# gl-logs, gl-help) so operators can read the logs after "sudo -iu graylog".
+# Set /usr/sbin/nologin to forbid interactive use.
+graylog_cluster_user_shell: /bin/bash
+
+# TasksMax of the user's slice (all its processes/threads together). systemd's
+# default (33 % of the system) is too low for two JVMs on small hosts.
+graylog_cluster_user_tasks_max: infinity
+
+# -----------------------------------------------------------------------------
+# Images (each one becomes a .image Quadlet)
+# -----------------------------------------------------------------------------
+
+# Graylog server and Data Node MUST run the same version.
+graylog_cluster_version: "7.2.3"
+graylog_cluster_server_image: "docker.io/graylog/graylog:{{ graylog_cluster_version }}"
+graylog_cluster_datanode_image: "docker.io/graylog/graylog-datanode:{{ graylog_cluster_version }}"
+graylog_cluster_mongodb_image: docker.io/library/mongo:8.0.40
+
+# -----------------------------------------------------------------------------
+# Ports (published by the pod via pasta, identical inside and outside)
+# -----------------------------------------------------------------------------
+
+graylog_cluster_http_port: 9000
+graylog_cluster_mongodb_port: 27017
+graylog_cluster_datanode_api_port: 8999
+graylog_cluster_datanode_http_port: 9200
+graylog_cluster_datanode_transport_port: 9300
+
+# Additional ports for Graylog inputs, "<port>/<proto>" (e.g. "12201/udp").
+# Ports below 1024 additionally need graylog_cluster_unprivileged_port_start.
+graylog_cluster_input_ports:
+  - 1514/tcp    # Syslog TCP
+  - 1514/udp    # Syslog UDP
+  - 12201/tcp   # GELF TCP (betuxy.toolbox.vector, input from betuxy.toolbox.graylog_setup)
+  - 12201/udp   # GELF UDP
+
+# Files for the Graylog server container (e.g. the certificates of a GELF TLS
+# input). Each one is stored as Podman secret and mounted read-only (0400,
+# container user graylog) at <graylog_cluster_server_tls_dir>/<name>. src is
+# read on the controller; vault-encrypted files are decrypted. The defaults of
+# betuxy.toolbox.graylog_setup (tasks/certs.yml, inputs with /etc/graylog/tls/...)
+# fit without changes:
+#   graylog_cluster_server_tls_files:
+#     - { name: server.pem, src: "{{ playbook_dir }}/files/cert/graylog-server.crt" }
+#     - { name: server.key, src: "{{ playbook_dir }}/files/cert/graylog-server.key" }
+#     - { name: ca.pem,     src: "{{ playbook_dir }}/files/cert/graylog-ca.pem" }
+graylog_cluster_server_tls_dir: /etc/graylog/tls
+graylog_cluster_server_tls_files: []
+
+# Lowest port an unprivileged user may bind (sysctl
+# net.ipv4.ip_unprivileged_port_start). Empty = leave the kernel default (1024).
+graylog_cluster_unprivileged_port_start: ""
+
+# OpenSearch (inside the Data Node) needs vm.max_map_count >= 262144.
+# Set to false only where the kernel parameter cannot be changed from the
+# host (e.g. inside a test container) - it must then be set outside.
+graylog_cluster_manage_sysctl: true
+graylog_cluster_vm_max_map_count: 262144
+
+# -----------------------------------------------------------------------------
+# Secrets (required, store them in Ansible Vault)
+# -----------------------------------------------------------------------------
+
+# Shared by all Graylog servers and Data Nodes; at least 64 characters.
+#   pwgen -N 1 -s 96
+graylog_cluster_password_secret: ""
+
+# Login of the Graylog web interface / REST API.
+graylog_cluster_root_username: admin
+graylog_cluster_root_password: ""
+
+# MongoDB user administrator (role "root" in db "admin").
+graylog_cluster_mongodb_admin_user: admin
+graylog_cluster_mongodb_admin_password: ""
+
+# MongoDB user Graylog and the Data Nodes connect with (dbOwner on its db).
+graylog_cluster_mongodb_user: graylog
+graylog_cluster_mongodb_password: ""
+graylog_cluster_mongodb_database: graylog
+
+# Shared key for the internal authentication of the replica set members,
+# 6-1024 base64 characters.   openssl rand -base64 756
+graylog_cluster_mongodb_keyfile: ""
+
+graylog_cluster_mongodb_replset_name: graylog
+
+# -----------------------------------------------------------------------------
+# Sizing
+# -----------------------------------------------------------------------------
+
+# JVM heap of the Graylog server (-Xms/-Xmx).
+graylog_cluster_server_heap: 1g
+
+# Heap of the OpenSearch process inside the Data Node. Recommended: half of the
+# memory reserved for the Data Node, at most 31g.
+graylog_cluster_datanode_heap: 2g
+
+# WiredTiger cache of MongoDB in GB. MongoDB's own default (50 % of RAM - 1 GB)
+# does not know it shares the host with two JVMs. Minimum 0.25.
+graylog_cluster_mongodb_cache_size_gb: 1
+
+# -----------------------------------------------------------------------------
+# Graylog server
+# -----------------------------------------------------------------------------
+
+# URI under which users / load balancer reach the web interface.
+graylog_cluster_http_external_uri: "http://{{ graylog_cluster_node_address }}:{{ graylog_cluster_http_port }}/"
+
+# Static leader election: exactly one node is the leader.
+graylog_cluster_is_leader: "{{ inventory_hostname == graylog_cluster_bootstrap_node }}"
+
+# Let Graylog create a self-signed CA and provision the Data Node certificates
+# automatically (no preflight web interface). Only needed on one node.
+graylog_cluster_selfsigned_startup: "{{ inventory_hostname == graylog_cluster_bootstrap_node }}"
+
+# Additional graylog.conf settings, keys as in graylog.conf. Passed to the
+# container as GRAYLOG_<KEY> environment variables. Layered:
+#   _default (all hosts) -> main (group_vars) -> _additional (host_vars)
+graylog_cluster_server_config_default: {}
+graylog_cluster_server_config: {}
+graylog_cluster_server_config_additional: {}
+
+# -----------------------------------------------------------------------------
+# Graylog Data Node
+# -----------------------------------------------------------------------------
+
+# Additional datanode.conf settings, keys as in datanode.conf. Passed to the
+# container as GRAYLOG_DATANODE_<KEY> environment variables. Layered like above.
+graylog_cluster_datanode_config_default: {}
+graylog_cluster_datanode_config: {}
+graylog_cluster_datanode_config_additional: {}
+
+# -----------------------------------------------------------------------------
+# Waiting
+# -----------------------------------------------------------------------------
+
+# How long (retries x 5 s) to wait for MongoDB, Graylog and the Data Nodes.
+graylog_cluster_wait_retries: 60
+
+# Hide task output that contains credentials. Set to false only for debugging.
+graylog_cluster_no_log: true

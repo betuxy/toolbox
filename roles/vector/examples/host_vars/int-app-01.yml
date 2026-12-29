@@ -1,0 +1,30 @@
+---
+# host_vars/int-app-01.yml
+# Host with Podman containers (Quadlets): system logs + logs of all containers.
+# The container "open_webui" gets its own preset with its own stream,
+# all others go through the podman preset as usual.
+vector_customer: internal
+
+vector_presets_additional:
+  - name: podman
+  - name: open_webui
+    description: Open WebUI (Podman container)
+    groups: [systemd-journal]
+    containers: [open_webui]       # -> podman preset skips this container
+    sources:
+      open_webui_in:
+        type: journald
+        include_matches:           # already filters in journalctl
+          CONTAINER_NAME: [open_webui]
+    vrl: |
+      lvl = to_int(string(.PRIORITY) ?? "6") ?? 6   # without PRIORITY, to_int(null) would be 0 = emerg
+
+      # Keep only the needed journal fields (like the podman preset).
+      . = { "message": .message, "timestamp": .timestamp }
+
+      .service        = "open-webui"
+      .container_name = "open_webui"
+      .level          = lvl
+      .log_type       = "app"
+      .preset         = "open_webui"
+      .stream         = "open-webui"               # Graylog: stream == open-webui

@@ -1,0 +1,18 @@
+.ansible/
+ansible-venv/
+__pycache__/
+*.pyc
+/betuxy-toolbox-*.tar.gz
+
+# Terraform state and private keys
+.terraform/
+*.tfstate*
+*.key
+
+# Proxmox lab: test key, generated secrets, PKI and Terraform files
+roles/graylog_cluster/tests/proxmox/.ssh/
+roles/graylog_cluster/tests/proxmox/secrets.yml
+roles/graylog_cluster/tests/proxmox/files/
+
+# PKI and state created by test playbooks inside the role
+roles/graylog_setup/files/

@@ -1,0 +1,117 @@
+// {{ ansible_managed }}
+// =============================================================================
+// MongoDB bootstrap for the Graylog cluster - runs in the MongoDB container of
+// the bootstrap node (mongosh, script via stdin, never written to disk).
+// Idempotent; the last line of stdout is a JSON result for Ansible:
+//   { "changed": bool, "actions": [...], "warnings": [...] }
+//
+//   1. replica set not initiated   -> replSetInitiate with all nodes
+//   2. wait for a primary
+//   3. admin login fails           -> create admin via the localhost exception
+//                                     (only possible while no user exists)
+//   4. graylog user missing        -> create; password/roles differ -> update
+// =============================================================================
+(function () {
+  const cfg = {{ _graylog_cluster_mongodb_bootstrap | to_json }};
+  const out = { changed: false, actions: [], warnings: [] };
+  const local = db.getMongo();
+
+  function hello(conn) {
+    return conn.getDB("admin").runCommand({ hello: 1 });
+  }
+
+  function waitFor(what, check, seconds) {
+    for (let i = 0; i < seconds; i++) {
+      if (check()) return;
+      sleep(1000);
+    }
+    throw new Error("Timeout waiting for " + what);
+  }
+
+  function uri(user, password, db) {
+    return "mongodb://" + encodeURIComponent(user) + ":" + encodeURIComponent(password) + "@" +
+      cfg.members.join(",") + "/" + db + "?replicaSet=" + cfg.replset + "&authSource=" + db;
+  }
+
+  // Returns an authenticated connection or null if the login fails.
+  function login(user, password, db) {
+    try {
+      const conn = new Mongo(uri(user, password, db));
+      const status = conn.getDB(db).runCommand({ connectionStatus: 1 });
+      if (status.authInfo.authenticatedUsers.length === 0) return null;
+      return conn;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 1. Replica set
+  if (!hello(local).setName) {
+    const res = local.getDB("admin").runCommand({
+      replSetInitiate: {
+        _id: cfg.replset,
+        members: cfg.members.map((host, i) => ({ _id: i, host: host })),
+      },
+    });
+    if (!res.ok) throw new Error("replSetInitiate failed: " + JSON.stringify(res));
+    out.changed = true;
+    out.actions.push("replica set " + cfg.replset + " initiated with " + cfg.members.join(", "));
+  }
+
+  // 2. Primary
+  waitFor("a replica set primary", () => !!hello(local).primary, cfg.timeout);
+
+  // 3. User administrator
+  let admin = login(cfg.admin_user, cfg.admin_password, "admin");
+  if (admin === null) {
+    // The localhost exception only works on the primary and only as long
+    // as no user exists at all.
+    waitFor("the bootstrap node to become primary", () => hello(local).isWritablePrimary, cfg.timeout);
+    try {
+      local.getDB("admin").createUser({
+        user: cfg.admin_user,
+        pwd: cfg.admin_password,
+        roles: [{ role: "root", db: "admin" }],
+      });
+    } catch (e) {
+      throw new Error(
+        "Login as MongoDB admin '" + cfg.admin_user + "' failed and the localhost exception is " +
+        "no longer available (users exist). Is graylog_cluster_mongodb_admin_password correct? " + e.message);
+    }
+    out.changed = true;
+    out.actions.push("admin user " + cfg.admin_user + " created");
+    waitFor("admin login", () => (admin = login(cfg.admin_user, cfg.admin_password, "admin")) !== null, cfg.timeout);
+  }
+
+  // Membership is only reported, never changed automatically.
+  const members = admin.getDB("admin").runCommand({ replSetGetConfig: 1 }).config.members.map((m) => m.host);
+  if (JSON.stringify(members.slice().sort()) !== JSON.stringify(cfg.members.slice().sort())) {
+    out.warnings.push("replica set members " + members.join(", ") + " differ from inventory " +
+      cfg.members.join(", ") + " - reconfigure manually (rs.add / rs.remove)");
+  }
+
+  // 4. Graylog user
+  const gdb = admin.getDB(cfg.db);
+  const roles = [{ role: "dbOwner", db: cfg.db }];
+  const user = gdb.getUser(cfg.user);
+  if (user === null) {
+    gdb.createUser({ user: cfg.user, pwd: cfg.password, roles: roles });
+    out.changed = true;
+    out.actions.push("user " + cfg.user + " created in " + cfg.db);
+  } else {
+    const have = user.roles.map((r) => r.db + "." + r.role).sort().join(",");
+    const want = roles.map((r) => r.db + "." + r.role).sort().join(",");
+    if (have !== want) {
+      gdb.updateUser(cfg.user, { roles: roles });
+      out.changed = true;
+      out.actions.push("roles of " + cfg.user + " set to " + want);
+    }
+    if (login(cfg.user, cfg.password, cfg.db) === null) {
+      gdb.updateUser(cfg.user, { pwd: cfg.password });
+      out.changed = true;
+      out.actions.push("password of " + cfg.user + " updated");
+    }
+  }
+
+  print(JSON.stringify(out));
+})();

@@ -1,0 +1,200 @@
+---
+# =============================================================================
+# vars/main.yml  (graylog_cluster)
+# -----------------------------------------------------------------------------
+# Computed values and fixed names - not meant to be overridden.
+# =============================================================================
+
+# All cluster nodes in inventory order. Each host publishes its own
+# name/address as the fact _graylog_cluster_node (00-checks.yml), so values
+# from host_vars and per-host templating are respected.
+_graylog_cluster_nodes: >-
+  {{ groups[graylog_cluster_group]
+     | map('extract', hostvars, '_graylog_cluster_node')
+     | list }}
+
+_graylog_cluster_is_bootstrap_node: "{{ inventory_hostname == graylog_cluster_bootstrap_node }}"
+
+# -----------------------------------------------------------------------------
+# User session (systemd --user, rootless Podman)
+# -----------------------------------------------------------------------------
+
+_graylog_cluster_uid: "{{ _graylog_cluster_user_result.uid | default('') }}"
+_graylog_cluster_runtime_dir: "/run/user/{{ _graylog_cluster_uid }}"
+_graylog_cluster_user_env:
+  XDG_RUNTIME_DIR: "{{ _graylog_cluster_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ _graylog_cluster_runtime_dir }}/bus"
+_graylog_cluster_quadlet_dir: "{{ graylog_cluster_user_home }}/.config/containers/systemd"
+
+# -----------------------------------------------------------------------------
+# Quadlet resource names
+# -----------------------------------------------------------------------------
+
+_graylog_cluster_pod: graylog
+_graylog_cluster_pod_service: graylog-pod.service
+
+# Containers in start order. "image" / "volume" are Quadlet base names
+# (<name>.image -> <name>-image.service, <name>.volume -> <name>-volume.service).
+_graylog_cluster_containers:
+  mongodb:
+    name: graylog-mongodb
+    image: graylog-mongodb
+    image_ref: "{{ graylog_cluster_mongodb_image }}"
+    volume: graylog-mongodb-data
+    mount: /data/db
+    secrets: [graylog-mongodb-keyfile]
+  datanode:
+    name: graylog-datanode
+    image: graylog-datanode
+    image_ref: "{{ graylog_cluster_datanode_image }}"
+    volume: graylog-datanode-data
+    mount: /var/lib/graylog-datanode
+    secrets: [graylog-password-secret, graylog-mongodb-uri]
+  server:
+    name: graylog-server
+    image: graylog-server
+    image_ref: "{{ graylog_cluster_server_image }}"
+    volume: graylog-server-data
+    mount: /usr/share/graylog/data
+    secrets: >-
+      {{ ['graylog-password-secret', 'graylog-root-password-sha2', 'graylog-mongodb-uri']
+         + _graylog_cluster_server_tls_secrets | map(attribute='name') | list }}
+
+# -----------------------------------------------------------------------------
+# Podman secrets (no Quadlet type exists for secrets)
+# -----------------------------------------------------------------------------
+
+_graylog_cluster_mongodb_keyfile_path: /run/secrets/mongodb-keyfile
+
+# Password is URL-encoded; urlencode keeps "/" which is not allowed in userinfo.
+_graylog_cluster_mongodb_uri: >-
+  mongodb://{{ graylog_cluster_mongodb_user | urlencode }}:{{ graylog_cluster_mongodb_password | urlencode | replace('/', '%2F') }}@
+  {{- _graylog_cluster_nodes | map(attribute='address') | map('regex_replace', '$', ':' ~ graylog_cluster_mongodb_port) | join(',') -}}
+  /{{ graylog_cluster_mongodb_database }}?replicaSet={{ graylog_cluster_mongodb_replset_name }}&authSource={{ graylog_cluster_mongodb_database }}
+
+# TLS files of the server container as Podman secrets:
+#   [{name: graylog-tls-server-pem, file: server.pem, src: ...}, ...]
+_graylog_cluster_server_tls_secrets: >-
+  {%- set out = [] -%}
+  {%- for f in graylog_cluster_server_tls_files -%}
+  {%- set _ = out.append({'name': 'graylog-tls-' ~ (f.name | regex_replace('[^A-Za-z0-9]', '-')),
+                          'file': f.name, 'src': f.src}) -%}
+  {%- endfor -%}
+  {{ out }}
+
+_graylog_cluster_secrets_base:
+  - name: graylog-password-secret
+    data: "{{ graylog_cluster_password_secret }}"
+  - name: graylog-root-password-sha2
+    data: "{{ graylog_cluster_root_password | hash('sha256') }}"
+  - name: graylog-mongodb-uri
+    data: "{{ _graylog_cluster_mongodb_uri }}"
+  - name: graylog-mongodb-keyfile
+    data: "{{ graylog_cluster_mongodb_keyfile }}"
+
+# Secret options of the server container: env secrets + TLS file mounts
+# (read-only, owned by the container user graylog, uid 1100).
+_graylog_cluster_server_secret_mounts: >-
+  {{ ['graylog-password-secret,type=env,target=GRAYLOG_PASSWORD_SECRET',
+      'graylog-root-password-sha2,type=env,target=GRAYLOG_ROOT_PASSWORD_SHA2',
+      'graylog-mongodb-uri,type=env,target=GRAYLOG_MONGODB_URI']
+     + _graylog_cluster_server_tls_secrets
+       | map(attribute='name') | zip(_graylog_cluster_server_tls_secrets | map(attribute='file'))
+       | map('join', ',type=mount,uid=1100,gid=1100,mode=0400,target=' ~ graylog_cluster_server_tls_dir ~ '/')
+       | list }}
+
+# lookup('file') runs on the controller and decrypts vault-encrypted files.
+_graylog_cluster_secrets: >-
+  {%- set out = _graylog_cluster_secrets_base | list -%}
+  {%- for t in _graylog_cluster_server_tls_secrets -%}
+  {%- set _ = out.append({'name': t.name, 'data': lookup('ansible.builtin.file', t.src, rstrip=false)}) -%}
+  {%- endfor -%}
+  {{ out }}
+
+# -----------------------------------------------------------------------------
+# Container definitions
+# -----------------------------------------------------------------------------
+
+_graylog_cluster_published_ports: >-
+  {{ [graylog_cluster_http_port, graylog_cluster_mongodb_port, graylog_cluster_datanode_api_port,
+      graylog_cluster_datanode_http_port, graylog_cluster_datanode_transport_port]
+     | map('string') | map('regex_replace', '^(.*)$', '\1:\1/tcp') | list
+     + graylog_cluster_input_ports | map('regex_replace', '^(\d+)/(tcp|udp)$', '\1:\1/\2') | list }}
+
+_graylog_cluster_mongodb_command: >-
+  mongod
+  --replSet {{ graylog_cluster_mongodb_replset_name }}
+  --bind_ip_all
+  --port {{ graylog_cluster_mongodb_port }}
+  --keyFile {{ _graylog_cluster_mongodb_keyfile_path }}
+  --wiredTigerCacheSizeGB {{ graylog_cluster_mongodb_cache_size_gb }}
+
+_graylog_cluster_datanode_env_base:
+  GRAYLOG_DATANODE_HOSTNAME: "{{ graylog_cluster_node_address }}"
+  GRAYLOG_DATANODE_NODE_NAME: "{{ graylog_cluster_node_name }}"
+  GRAYLOG_DATANODE_DATANODE_HTTP_PORT: "{{ graylog_cluster_datanode_api_port }}"
+  GRAYLOG_DATANODE_OPENSEARCH_HTTP_PORT: "{{ graylog_cluster_datanode_http_port }}"
+  GRAYLOG_DATANODE_OPENSEARCH_TRANSPORT_PORT: "{{ graylog_cluster_datanode_transport_port }}"
+  GRAYLOG_DATANODE_OPENSEARCH_HEAP: "{{ graylog_cluster_datanode_heap }}"
+  GRAYLOG_DATANODE_OPENSEARCH_DISCOVERY_SEED_HOSTS: >-
+    {{ _graylog_cluster_nodes | map(attribute='address')
+       | map('regex_replace', '$', ':' ~ graylog_cluster_datanode_transport_port) | join(',') }}
+  GRAYLOG_DATANODE_INITIAL_CLUSTER_MANAGER_NODES: "{{ _graylog_cluster_nodes | map(attribute='name') | join(',') }}"
+
+_graylog_cluster_server_env_base:
+  GRAYLOG_HTTP_BIND_ADDRESS: "0.0.0.0:{{ graylog_cluster_http_port }}"
+  GRAYLOG_HTTP_PUBLISH_URI: "http://{{ graylog_cluster_node_address }}:{{ graylog_cluster_http_port }}/"
+  GRAYLOG_HTTP_EXTERNAL_URI: "{{ graylog_cluster_http_external_uri }}"
+  GRAYLOG_IS_LEADER: "{{ graylog_cluster_is_leader | bool | string | lower }}"
+  GRAYLOG_SELFSIGNED_STARTUP: "{{ graylog_cluster_selfsigned_startup | bool | string | lower }}"
+  GRAYLOG_ROOT_USERNAME: "{{ graylog_cluster_root_username }}"
+  # Appended to the image's default JVM options by its entrypoint.
+  GRAYLOG_SERVER_JAVA_OPTS: "-Xms{{ graylog_cluster_server_heap }} -Xmx{{ graylog_cluster_server_heap }}"
+
+# Layered config dicts: _default -> main -> _additional, keys -> env names.
+_graylog_cluster_server_config: >-
+  {{ graylog_cluster_server_config_default
+     | combine(graylog_cluster_server_config, graylog_cluster_server_config_additional) }}
+_graylog_cluster_datanode_config: >-
+  {{ graylog_cluster_datanode_config_default
+     | combine(graylog_cluster_datanode_config, graylog_cluster_datanode_config_additional) }}
+
+_graylog_cluster_server_env: >-
+  {{ _graylog_cluster_server_env_base | combine(
+       dict(_graylog_cluster_server_config.keys() | map('upper') | map('regex_replace', '^', 'GRAYLOG_')
+            | zip(_graylog_cluster_server_config.values() | map('string')))) }}
+_graylog_cluster_datanode_env: >-
+  {{ _graylog_cluster_datanode_env_base | combine(
+       dict(_graylog_cluster_datanode_config.keys() | map('upper') | map('regex_replace', '^', 'GRAYLOG_DATANODE_')
+            | zip(_graylog_cluster_datanode_config.values() | map('string')))) }}
+
+# Settings the role manages itself; the config dicts must not set them.
+_graylog_cluster_server_reserved: [password_secret, root_password_sha2, mongodb_uri]
+_graylog_cluster_datanode_reserved: [password_secret, mongodb_uri]
+
+# Input of templates/mongodb-bootstrap.js.j2 (rendered to JSON).
+_graylog_cluster_mongodb_bootstrap:
+  replset: "{{ graylog_cluster_mongodb_replset_name }}"
+  members: >-
+    {{ _graylog_cluster_nodes | map(attribute='address')
+       | map('regex_replace', '$', ':' ~ graylog_cluster_mongodb_port) | list }}
+  admin_user: "{{ graylog_cluster_mongodb_admin_user }}"
+  admin_password: "{{ graylog_cluster_mongodb_admin_password }}"
+  user: "{{ graylog_cluster_mongodb_user }}"
+  password: "{{ graylog_cluster_mongodb_password }}"
+  db: "{{ graylog_cluster_mongodb_database }}"
+  timeout: "{{ graylog_cluster_wait_retries | int * 5 }}"
+
+_graylog_cluster_mongosh_argv:
+  - podman
+  - exec
+  - --interactive
+  - "{{ _graylog_cluster_containers.mongodb.name }}"
+  - mongosh
+  - --quiet
+  - --norc
+  - --port
+  - "{{ graylog_cluster_mongodb_port }}"
+
+# Graylog REST API of this node.
+_graylog_cluster_api_url: "http://{{ graylog_cluster_node_address }}:{{ graylog_cluster_http_port }}/api"

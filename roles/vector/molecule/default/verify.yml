@@ -1,0 +1,77 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Verify | Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert vector is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['vector.service'].state == 'running'
+          - ansible_facts.services['vector.service'].status == 'enabled'
+
+    - name: Verify | Validate rendered config on the host
+      ansible.builtin.command: /usr/bin/vector validate --no-environment --config-dir /etc/vector/conf.d
+      changed_when: false
+
+    - name: Verify | Find rendered config files
+      ansible.builtin.find:
+        paths: [/etc/vector/conf.d, /etc/vector/vrl]
+        patterns: ["*.yaml", "*.vrl"]
+      register: _verify_files
+
+    - name: Verify | Assert exactly the expected files exist
+      ansible.builtin.assert:
+        that: >-
+          _verify_files.files | map(attribute='path') | map('basename') | sort
+          == ['00-base.yaml', '10-sink-graylog.yaml', 'apt.vrl', 'apt.yaml',
+              'enrich.vrl', 'heartbeat.vrl', 'journald.vrl', 'journald.yaml',
+              'molecule_app.vrl', 'molecule_app.yaml', 'tags.vrl'] | sort
+        fail_msg: "{{ _verify_files.files | map(attribute='path') | list }}"
+
+    # Rendered files must point to inventory variables, never to role templates
+    # (otherwise they invite local template copies instead of configuration).
+    - name: Verify | Read rendered config files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ _verify_files.files | map(attribute='path') | list + ['/etc/default/vector', '/etc/systemd/system/vector.service.d/10--vector.conf'] }}"
+      register: _verify_rendered
+
+    - name: Verify | Assert rendered files have a managed header and no template references
+      ansible.builtin.assert:
+        that:
+          - "'do not edit' in _verify_content"
+          - "'Configure via inventory variables:' in _verify_content"
+          - "'templates/' not in _verify_content"
+        fail_msg: "{{ item.item }} lacks the managed header or references a role template"
+        quiet: true
+      loop: "{{ _verify_rendered.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      vars:
+        _verify_content: "{{ item.content | b64decode }}"
+
+    - name: Verify | Read enrich and tags programs
+      ansible.builtin.slurp:
+        src: "/etc/vector/vrl/{{ item }}.vrl"
+      loop: [enrich, tags]
+      register: _verify_vrl
+
+    - name: Verify | Assert layered extra field and custom tag rule are rendered
+      ansible.builtin.assert:
+        that:
+          - "'.datacenter = \"molecule\"' in _verify_vrl.results[0].content | b64decode"
+          - "'vector_tag_rules: molecule_rule' in _verify_vrl.results[1].content | b64decode"
+
+    - name: Verify | Read systemd drop-in
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/vector.service.d/10--vector.conf
+      register: _verify_dropin
+
+    - name: Verify | Assert drop-in uses config dir and existing groups only
+      ansible.builtin.assert:
+        that:
+          - "'--config-dir /etc/vector/conf.d' in _verify_dropin.content | b64decode"
+          - "'SupplementaryGroups=systemd-journal adm' in _verify_dropin.content | b64decode"

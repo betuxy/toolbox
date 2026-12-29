@@ -1,0 +1,152 @@
+---
+# =============================================================================
+# 00-checks.yml
+# -----------------------------------------------------------------------------
+# Everything that can be validated before touching the host fails here, early
+# and with a clear message. "quiet: true" = no lengthy output on success.
+# =============================================================================
+
+# The calling play does not need "gather_facts: true". "!all" gathers only the
+# minimal facts (distribution, service_mgr, ...) - fast.
+- name: 00-checks | Gather minimal facts if not already present
+  ansible.builtin.setup:
+    gather_subset: ["!all"]
+  when: >-
+    ansible_facts['distribution'] is not defined
+    or ansible_facts['distribution_major_version'] is not defined
+    or ansible_facts['service_mgr'] is not defined
+
+- name: 00-checks | Assert supported OS
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == "Debian"
+      - ansible_facts['distribution_major_version'] | int >= 13
+      - ansible_facts['service_mgr'] == "systemd"
+    fail_msg: >-
+      This role supports Debian 13 and later with systemd only (Quadlet and
+      pasta need Podman >= 5). Found: {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_major_version'] }}, {{ ansible_facts['service_mgr'] }}.
+    quiet: true
+
+# Most specific file wins: Debian-13.yml before Debian.yml.
+- name: 00-checks | Load OS-specific variables
+  ansible.builtin.include_vars: "{{ lookup('ansible.builtin.first_found', _graylog_cluster_os_vars) }}"
+  vars:
+    _graylog_cluster_os_vars:
+      files:
+        - "{{ ansible_facts['distribution'] }}-{{ ansible_facts['distribution_major_version'] }}.yml"
+        - "{{ ansible_facts['distribution'] }}.yml"
+      paths:
+        - "{{ role_path }}/vars"
+
+# Replica set, Data Node discovery and the cluster checks need every node in
+# the same play run. One node = single instance (replica set with one member,
+# so it can be grown into a cluster later); two nodes have no majority.
+- name: 00-checks | Assert cluster group is complete in this play
+  ansible.builtin.assert:
+    that:
+      - graylog_cluster_group in groups
+      - inventory_hostname in groups[graylog_cluster_group]
+      - groups[graylog_cluster_group] | length is odd
+      - groups[graylog_cluster_group] | difference(ansible_play_hosts_all) | length == 0
+      - graylog_cluster_bootstrap_node in groups[graylog_cluster_group]
+    fail_msg: >-
+      Inventory group '{{ graylog_cluster_group }}' must contain one node (single
+      instance) or an odd number (>= 3) of nodes (cluster), all of them must be part of this play (no --limit to a subset) and
+      graylog_cluster_bootstrap_node ('{{ graylog_cluster_bootstrap_node }}') must be
+      one of them. Group: {{ groups[graylog_cluster_group] | default('undefined') }},
+      play: {{ ansible_play_hosts_all }}
+    quiet: true
+
+- name: 00-checks | Assert secrets are set
+  ansible.builtin.assert:
+    that:
+      - graylog_cluster_password_secret | length >= 64
+      - graylog_cluster_root_password | length >= 8
+      - graylog_cluster_mongodb_admin_password | length >= 8
+      - graylog_cluster_mongodb_password | length >= 8
+      - graylog_cluster_mongodb_keyfile is match('^[A-Za-z0-9+/=\s]{6,1024}$')
+    fail_msg: >-
+      Set (in Ansible Vault): graylog_cluster_password_secret (>= 64 chars),
+      graylog_cluster_root_password, graylog_cluster_mongodb_admin_password,
+      graylog_cluster_mongodb_password (each >= 8 chars) and
+      graylog_cluster_mongodb_keyfile (6-1024 base64 chars, e.g. openssl rand -base64 756).
+    quiet: true
+  no_log: true
+
+- name: 00-checks | Assert names are valid
+  ansible.builtin.assert:
+    that:
+      - graylog_cluster_user is match('^[a-z_][a-z0-9_-]*$')
+      - graylog_cluster_user_home is match('^/')
+      - graylog_cluster_mongodb_user is match('^[A-Za-z0-9_.-]+$')
+      - graylog_cluster_mongodb_admin_user is match('^[A-Za-z0-9_.-]+$')
+      - graylog_cluster_mongodb_database is match('^[A-Za-z0-9_-]+$')
+      - graylog_cluster_mongodb_replset_name is match('^[A-Za-z0-9_-]+$')
+      - graylog_cluster_node_name is match('^[A-Za-z0-9_.-]+$')
+      - graylog_cluster_node_address is match('^[A-Za-z0-9_.:-]+$')
+    fail_msg: "User, database, replica set, node name or node address contain invalid characters."
+    quiet: true
+
+- name: 00-checks | Assert sizing is valid
+  ansible.builtin.assert:
+    that:
+      - graylog_cluster_server_heap is match('^\d+[mg]$')
+      - graylog_cluster_datanode_heap is match('^\d+[mg]$')
+      - graylog_cluster_mongodb_cache_size_gb | float >= 0.25
+    fail_msg: "Heaps as <n>m / <n>g (e.g. 1g), graylog_cluster_mongodb_cache_size_gb >= 0.25"
+    quiet: true
+
+- name: 00-checks | Assert TLS files are valid
+  ansible.builtin.assert:
+    that:
+      - graylog_cluster_server_tls_files is sequence
+      - graylog_cluster_server_tls_files | rejectattr('name', 'defined') | list | length == 0
+      - graylog_cluster_server_tls_files | rejectattr('src', 'defined') | list | length == 0
+      - graylog_cluster_server_tls_files | map(attribute='name') | reject('match', '^[A-Za-z0-9_.-]+$') | list | length == 0
+      - graylog_cluster_server_tls_files | map(attribute='name') | unique | length == graylog_cluster_server_tls_files | length
+      - graylog_cluster_server_tls_dir is match('^/')
+    fail_msg: >-
+      graylog_cluster_server_tls_files: list of {name: <file name>, src: <path on the
+      controller>}, names unique and without "/". Current: {{ graylog_cluster_server_tls_files }}
+    quiet: true
+
+- name: 00-checks | Assert input ports are valid
+  ansible.builtin.assert:
+    that:
+      - graylog_cluster_input_ports is sequence
+      - graylog_cluster_input_ports | reject('match', '^\d{1,5}/(tcp|udp)$') | list | length == 0
+    fail_msg: "graylog_cluster_input_ports: list of '<port>/tcp' or '<port>/udp'. Current: {{ graylog_cluster_input_ports }}"
+    quiet: true
+
+# Passwords and the MongoDB URI are managed as Podman secrets; the config
+# dicts must not override them with plain environment variables.
+- name: 00-checks | Assert config dicts do not set role-managed secrets
+  ansible.builtin.assert:
+    that:
+      - _graylog_cluster_server_config is mapping
+      - _graylog_cluster_datanode_config is mapping
+      - _graylog_cluster_server_config.keys() | map('lower') | select('in', _graylog_cluster_server_reserved) | list | length == 0
+      - _graylog_cluster_datanode_config.keys() | map('lower') | select('in', _graylog_cluster_datanode_reserved) | list | length == 0
+    fail_msg: >-
+      graylog_cluster_server_config* must not contain {{ _graylog_cluster_server_reserved }},
+      graylog_cluster_datanode_config* must not contain {{ _graylog_cluster_datanode_reserved }}
+      - use the dedicated graylog_cluster_* variables.
+    quiet: true
+
+# Every host publishes its own name/address; vars/main.yml collects them via
+# hostvars into _graylog_cluster_nodes.
+- name: 00-checks | Publish node name and address
+  ansible.builtin.set_fact:
+    _graylog_cluster_node:
+      host: "{{ inventory_hostname }}"
+      name: "{{ graylog_cluster_node_name }}"
+      address: "{{ graylog_cluster_node_address }}"
+
+- name: 00-checks | Assert node names and addresses are unique
+  ansible.builtin.assert:
+    that:
+      - _graylog_cluster_nodes | map(attribute='name') | unique | length == _graylog_cluster_nodes | length
+      - _graylog_cluster_nodes | map(attribute='address') | unique | length == _graylog_cluster_nodes | length
+    fail_msg: "Node names/addresses are not unique: {{ _graylog_cluster_nodes }}"
+    quiet: true

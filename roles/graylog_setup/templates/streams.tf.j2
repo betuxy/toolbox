@@ -1,0 +1,35 @@
+# {{ ansible_managed }}
+# =============================================================================
+# Streams & stream rules
+# =============================================================================
+
+{% for st in graylog_streams %}
+{% set st_slug = st.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+resource "graylog_stream" "stream_{{ st_slug }}" {
+  title                               = {{ st.title | to_json }}
+  description                         = {{ (st.description | default(st.title)) | to_json }}
+{% if st.index_set is defined and st.index_set | length > 0 %}
+{% set idx_slug = st.index_set | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+  index_set_id                        = graylog_index_set.idx_{{ idx_slug }}.id
+{% elif 'web' in st.title | lower %}
+  index_set_id                        = graylog_index_set.idx_web_access.id
+{% elif 'security' in st.title | lower %}
+  index_set_id                        = graylog_index_set.idx_security.id
+{% else %}
+  index_set_id                        = graylog_index_set.idx_apps.id
+{% endif %}
+  remove_matches_from_default_stream = true
+  matching_type                       = "AND"
+
+{% for rule in st.rules | default([]) %}
+  rule {
+    field       = {{ rule.field | to_json }}
+    value       = {{ rule.value | to_json }}
+    type        = 1
+    inverted    = {{ (rule.inverted | default(false)) | bool | to_json }}
+    description = {{ rule.field | to_json }}
+  }
+{% endfor %}
+}
+
+{% endfor %}

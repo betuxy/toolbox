@@ -1,0 +1,28 @@
+---
+# Revert the test VMs to the snapshot "clean" (for repeated test runs).
+- name: Roll back test VMs
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/community.proxmox.proxmox:
+      api_host: "{{ proxmox_api.api_host }}"
+      api_port: "{{ proxmox_api.api_port }}"
+      api_user: "{{ proxmox_api.api_user }}"
+      api_token_id: "{{ proxmox_api.api_token_id }}"
+      api_token_secret: "{{ lookup('ansible.builtin.env', 'PROXMOX_TOKEN_SECRET') }}"
+      validate_certs: "{{ proxmox_api.validate_certs }}"
+  tasks:
+    - name: Rollback | Revert to "{{ proxmox_snapshot }}"
+      community.proxmox.proxmox_snap:
+        vmid: "{{ hostvars[item].vmid }}"
+        snapname: "{{ proxmox_snapshot }}"
+        state: rollback
+        timeout: 300
+      loop: "{{ groups.graylog_cluster }}"
+
+    - name: Rollback | Start VMs
+      community.proxmox.proxmox_kvm:
+        node: "{{ proxmox_node }}"
+        vmid: "{{ hostvars[item].vmid }}"
+        state: started
+      loop: "{{ groups.graylog_cluster }}"

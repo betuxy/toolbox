@@ -1,0 +1,15 @@
+---
+# =============================================================================
+# vars/Debian.yml  -  loaded by 00-checks.yml (Debian 13+)
+# -----------------------------------------------------------------------------
+# Version-specific values belong in vars/Debian-<major>.yml; 00-checks.yml
+# picks the most specific existing file.
+# =============================================================================
+
+_graylog_cluster_packages:
+  - podman            # >= 5.4 on trixie: Quadlet, pasta, Notify=healthy
+  - passt             # provides pasta (rootless networking without bridges/nftables)
+  - uidmap            # newuidmap/newgidmap for the rootless user namespace
+  - catatonit         # init/pause process of the pod's infra container
+  - dbus-user-session # session bus for systemd --user (systemctl --user, Quadlet)
+  - acl               # Ansible become to an unprivileged user

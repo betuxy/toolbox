@@ -1,0 +1,56 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: haproxy), vector_healthcheck_paths
+{#
+  Maintainer notes (not rendered):
+  haproxy.vrl
+  /var/log/haproxy.log (Debian: rsyslog writes it from the chroot socket).
+  Line after the syslog header:
+    haproxy[PID]: <client-ip>:<port> [<date>] <frontend> <backend>/<server> Tq/Tw/Tc/Tr/Ta <status> <bytes> - - <term> a/f/b/s/r q/q "GET /path HTTP/1.1"
+  (= "option httplog"). Extracted: status, path, method, backend, server,
+  duration_ms (Ta = total time) -> same fields as apache_access/nginx_access.
+  Health checks (CDN/monitoring -> LB) are dropped as for Apache.
+  Messages without a request (server UP/DOWN, tcplog ...) pass through unchanged;
+  tags.vrl turns them into e.g. event=lb_backend_down.
+#}
+
+msg = string(.message) ?? ""
+
+# Client IP (also for tcplog); enrich.vrl truncates it.
+c, err = parse_regex(msg, r'haproxy\[\d+\]: (?P<ip>[0-9a-fA-F.:]+):\d+ \[')
+if err == null {
+  .client_ip = c.ip
+}
+
+h, err = parse_regex(msg, r'haproxy\[\d+\]: \S+ \[[^\]]+\] (?P<frontend>\S+) (?P<backend>[^/\s]+)/(?P<server>\S+) -?\d+/-?\d+/-?\d+/-?\d+/\+?(?P<ta>-?\d+) (?P<status>-?\d+) \+?(?P<bytes>\d+) \S+ \S+ (?P<term_state>\S+) [\d/+]+ [\d/]+ (?:\{[^}]*\} )*"(?P<request>[^"]*)"')
+if err == null {
+  .frontend   = h.frontend
+  .backend    = h.backend
+  .server     = h.server
+  .term_state = h.term_state
+  st = to_int(h.status) ?? -1
+  if st > 0 { .status = st }
+  .size = to_int(h.bytes) ?? 0
+  ta = to_int(h.ta) ?? -1
+  if ta >= 0 { .duration_ms = to_float(ta) }
+  r, err = parse_regex(string!(h.request), r'^(?P<method>[A-Z]+) (?P<path>\S+)(?: (?P<protocol>\S+))?$')
+  if err == null {
+    .method = r.method
+    .path   = r.path
+    if r.protocol != null { .protocol = r.protocol }
+  }
+
+  # Drop health checks (path without query string), list from vector_healthcheck_paths.
+  health = {{ vector_healthcheck_paths | to_json(ensure_ascii=False) }}
+  path_only = string(split(string(.path) ?? "", "?")[0]) ?? ""
+  if includes(health, path_only) {
+    abort
+  }
+  .log_type = "access"
+} else {
+  # Server status, start/stop, warnings
+  .log_type = "error"
+}
+
+.service = "haproxy"
+.preset  = "haproxy"

@@ -1,0 +1,133 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_customer, vector_env, vector_role, vector_extra_fields*, vector_drop_conditions, vector_anonymize_ip*, vector_mask_*
+{#
+  Maintainer notes (not rendered):
+  enrich.vrl  -  runs for EVERY event, after its preset
+  VRL basics:
+    .field         -> field in the current event
+    x = ...        -> local variable (only within this program)
+    f!(...)        -> function that aborts the event on error
+    f(...) ?? y    -> function; on error use y instead
+#}
+
+# --- Drop empty lines -----------------------------------------------------------
+# GELF requires a non-empty short_message; Graylog rejects such events with
+# an ERROR ("empty mandatory short_message"). They carry no information.
+if strip_whitespace(string(.message) ?? "") == "" {
+  abort
+}
+
+{% if vector_drop_conditions | length > 0 %}
+# --- Custom drop rules (vector_drop_conditions) ----------------------------------
+{% for c in vector_drop_conditions %}
+if ({{ c }}) {
+  abort
+}
+{% endfor %}
+
+{% endif %}
+# --- Classification -------------------------------------------------------------
+# Inserted by Ansible (inventory_hostname, vector_env, vector_role, vector_customer).
+# Enables Graylog stream rules like  env == prod AND role == web
+.host = {{ inventory_hostname | to_json }}
+.env  = {{ vector_env | to_json }}
+.role = {{ vector_role | to_json }}
+.customer = {{ vector_customer | to_json }}
+{% for f in _vector_extra_fields %}
+.{{ f.name }} = {{ f.value | to_json(ensure_ascii=False) }}
+{% endfor %}
+
+# --- Site (one of the customer's websites) ---------------------------------------
+# Presets may set .site themselves (e.g. apache_access from the vhost).
+# Otherwise from the file path:  /var/www/<site>/...  -> site=<site>
+if !exists(.site) && exists(.file) {
+  s, err = parse_regex(string(.file) ?? "", r'^/var/www/(?P<site>[^/]+)/')
+  if err == null { .site = s.site }
+}
+
+# --- Truncate IP addresses (GDPR) ----------------------------------------------
+{% if vector_anonymize_ip | bool %}
+# Presets that know a client IP store it in .client_ip.
+# It is truncated centrally here so no preset can forget it.
+if exists(.client_ip) {
+  ip = string(.client_ip) ?? ""
+  short = if contains(ip, ":") {
+    # IPv6 -> keep only the /{{ vector_anonymize_ipv6_prefix }} network
+    ip_subnet(ip, "/{{ vector_anonymize_ipv6_prefix | int }}") ?? ""
+  } else {
+    # IPv4 -> /{{ vector_anonymize_ipv4_prefix }}
+    ip_subnet(ip, "/{{ vector_anonymize_ipv4_prefix | int }}") ?? ""
+  }
+  if short == "" {
+    # not a valid IP (e.g. "-") -> remove the field instead of an empty value
+    del(.client_ip)
+  } else {
+    .client_ip = short
+    # Replace the same IP in the text too (sshd, haproxy, apache_error, fail2ban ...)
+    if ip != "" && is_string(.message) {
+      .message = replace(string!(.message), ip, short)
+    }
+  }
+}
+{% else %}
+# OFF (vector_anonymize_ip: false) - client IPs go to Graylog untruncated.
+{% endif %}
+
+# --- Mask secrets ---------------------------------------------------------------
+{% if vector_mask_secrets | bool or vector_mask_query_params | length > 0 or vector_mask_patterns | length > 0 %}
+# Applies to EVERY text field (message, path, query, referrer, ...) of every
+# preset - including formats no preset knows. Whatever is replaced here never
+# reaches Graylog (logs there are readable by many and kept for a long time).
+. = map_values(., recursive: true) -> |v| {
+  if is_string(v) {
+    s = string!(v)
+{% if vector_mask_query_params | length > 0 %}
+    # Query-Parameter (vector_mask_query_params):  ?token=abc&x=1 -> ?token=***&x=1
+    s = replace(s, r'(?i)((?:^|[?&;])(?:{{ vector_mask_query_params | join('|') }})=)[^&;\s"\x27#]*', "$1***")
+{% endif %}
+{% if vector_mask_secrets | bool %}
+    # Private keys (including truncated blocks)
+    s = replace(s, r'(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)', "[PRIVATE KEY REMOVED]")
+    # Credentials in URLs:  mysql://user:secret@db  ->  mysql://user:***@db
+    s = replace(s, r'(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@', "$1***@")
+    # HTTP-Header / Tokens:  Authorization: Bearer abc  ->  Authorization: Bearer ***
+    s = replace(s, r'(?i)\b(authorization\s*[:=]\s*"?(?:bearer|basic|token|digest)?\s*)[^\s",;]+', "$1***")
+    s = replace(s, r'(?i)\b(bearer\s+)[a-z0-9._~+/=-]{8,}', "$1***")
+    # name=value / name: value / "name":"value" / 'name' => 'value'  (password, DB_PASSWORD,
+    # MYSQL_PWD, client_secret, api_key, access_token ...). Not: sudo "PWD=/root"
+    # (directory), MariaDB "using password: YES" (no password -> skip the line).
+    if !contains(s, "using password: ") {
+      s = replace(s, r'(?i)\b((?:[a-z0-9_.-]*(?:pass(?:word|wd)?|secret|api_?key|apikey|token)|[a-z0-9.-]*_pwd)["\x27]?\s*(?:=>?|:)\s*["\x27]?)[^\s&;,"\x27]+', "$1***")
+    }
+    # Command lines:  mysql -pSecret / mysqldump -u root -pSecret  (sudo COMMAND=, journal)
+    s = replace(s, r'(?i)\b((?:mysql|mariadb|mysqldump|mariadb-dump|mysqladmin|mariadb-admin)\b[^\n]*?\s-p)[^\s"\x27]+', "$1***")
+    # Known token formats: JWT, AWS key ID, GitHub/GitLab, Slack, Stripe
+    s = replace(s, r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', "[JWT REMOVED]")
+    s = replace(s, r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|\bglpat-[A-Za-z0-9_-]{20,}|\bxox[abposr]-[A-Za-z0-9-]{10,}|\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}', "[TOKEN REMOVED]")
+{% endif %}
+{% for p in vector_mask_patterns %}
+    # vector_mask_patterns[{{ loop.index0 }}]
+    s = replace(s, r'{{ p.regex }}', {{ p.replace | default('***') | to_json(ensure_ascii=False) }})
+{% endfor %}
+    s
+  } else {
+    v
+  }
+}
+{% else %}
+# OFF (vector_mask_secrets: false, no parameters/patterns) - texts go to Graylog unchanged.
+{% endif %}
+
+# --- Clean up -------------------------------------------------------------------
+# The file source writes the file path to .file -> rename to something clearer.
+if exists(.file) {
+  .log_file = del(.file)
+}
+# Internal Vector field, useless in Graylog.
+del(.source_type)
+
+# --- Make GELF-compatible ---------------------------------------------------------
+# GELF does not allow nested objects. flatten turns
+#   { "a": { "b": 1 } }   into   { "a_b": 1 }
+. = flatten(., "_")

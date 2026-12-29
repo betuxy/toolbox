@@ -1,0 +1,18 @@
+---
+# betuxy.toolbox.vector on the lab nodes themselves, mTLS to the cluster's GELF input.
+- name: Vector
+  hosts: graylog_cluster
+  become: true
+  gather_facts: false
+  vars:
+    vector_customer: lab
+    vector_env: test
+    vector_role: graylog
+    vector_graylog_host: "{{ hostvars[groups.graylog_cluster[0]].ansible_host }}"
+    vector_graylog_port: 12201
+    vector_graylog_tls: true
+    vector_graylog_ca_src: "{{ playbook_dir }}/files/cert/graylog-ca.pem"
+    vector_graylog_client_cert_src: "{{ playbook_dir }}/files/cert/vector-client.crt"
+    vector_graylog_client_key_src: "{{ playbook_dir }}/files/cert/vector-client.key"
+  roles:
+    - betuxy.toolbox.vector

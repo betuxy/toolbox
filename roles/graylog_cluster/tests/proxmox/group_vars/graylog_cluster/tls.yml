@@ -1,0 +1,23 @@
+---
+# Lab: GELF TLS/mTLS input with certificates from betuxy.toolbox.graylog_setup
+# (pki.yml creates them in files/cert, gitignored).
+graylog_tls_deploy_to_host: false
+pki_server_sans:
+  - DNS:graylog-01
+  - DNS:graylog-02
+  - DNS:graylog-03
+  - IP:192.0.2.51
+  - IP:192.0.2.52
+  - IP:192.0.2.53
+graylog_cluster_server_tls_files:
+  - { name: server.pem, src: "{{ playbook_dir }}/files/cert/graylog-server.crt" }
+  - { name: server.key, src: "{{ playbook_dir }}/files/cert/graylog-server.key" }
+  - { name: ca.pem,     src: "{{ playbook_dir }}/files/cert/graylog-ca.pem" }
+
+# betuxy.toolbox.graylog_setup: GELF input with TLS and client certificates (mTLS).
+graylog_inputs:
+  - title: "Vector GELF TLS"
+    port: 12201
+    tls_cert_file: /etc/graylog/tls/server.pem
+    tls_key_file: /etc/graylog/tls/server.key
+    tls_client_ca_file: /etc/graylog/tls/ca.pem

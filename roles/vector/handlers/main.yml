@@ -1,0 +1,25 @@
+---
+# =============================================================================
+# handlers/main.yml
+# -----------------------------------------------------------------------------
+# Handlers run at the end of the play, each at most ONCE - no matter how many
+# tasks notified it. Order = order in this file.
+#
+#   Reload  -> only files in conf.d / vrl changed.
+#              ExecReload from the drop-in: validate first, then SIGHUP.
+#              No restart, buffers and connections are kept.
+#   Restart -> package, drop-in or /etc/default/vector changed. systemd only
+#              reads these when the service starts.
+# If both are notified, both run; the preceding reload is harmless then.
+# =============================================================================
+
+- name: Reload vector
+  ansible.builtin.systemd_service:
+    name: vector
+    state: reloaded
+
+- name: Restart vector
+  ansible.builtin.systemd_service:
+    name: vector
+    state: restarted
+    daemon_reload: true   # re-read the drop-in

@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: fail2ban)
+# 2026-11-18 10:00:00,123 fail2ban.actions [1234]: NOTICE  [sshd] Ban 203.0.113.5
+p, err = parse_regex(string(.message) ?? "", r'^(?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}) (?P<comp>fail2ban\.\S+)\s+\[\d+\]: (?P<lvl>[A-Z]+)\s+(?P<msg>.*)$')
+if err == null {
+  .message   = p.msg                  # "[sshd] Ban 203.0.113.5"
+  .level     = p.lvl                  # NOTICE/WARNING/ERROR -> tags.vrl
+  .component = p.comp
+  .timestamp = parse_timestamp(p.ts, "%Y-%m-%d %H:%M:%S,%3f") ?? .timestamp
+}
+.service  = "fail2ban"
+.log_type = "audit"
+.preset   = "fail2ban"

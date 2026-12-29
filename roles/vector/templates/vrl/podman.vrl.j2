@@ -1,0 +1,46 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: podman)
+
+name = string(.CONTAINER_NAME) ?? ""
+
+# Not a container line -> belongs to the journald preset.
+if name == "" {
+  abort
+}
+
+# Do not collect Vector's own output again (otherwise a loop:
+# every warning creates an event that may create another warning).
+if name == "vector" {
+  abort
+}
+
+# Containers handled by their OWN preset (with their own parsing/stream)
+# are inserted here by Ansible (containers: of the active presets).
+# An entry "prefix-*" matches all containers starting with it
+# (e.g. a whole docker-compose project).
+{% set _exact = _vector_podman_skip | reject('match', '.+\\*$') | list %}
+{% set _prefix = _vector_podman_skip | select('match', '.+\\*$') | map('regex_replace', '\\*$', '') | list %}
+# Inserted by Ansible: exact {{ _exact | to_json }}, prefix {{ _prefix | to_json }}
+skipped = {{ ('includes(' ~ (_exact | to_json) ~ ', name)') if _exact else 'false' }}
+{% for pre in _prefix %}
+if starts_with(name, {{ pre | to_json }}) { skipped = true }
+{% endfor %}
+if skipped {
+  abort
+}
+
+lvl = to_int(string(.PRIORITY) ?? "6") ?? 6   # string(): without PRIORITY, to_int(null) would be 0 = emerg
+image = string(.IMAGE_NAME) ?? ""
+
+# As in the journald preset: keep only the needed fields.
+. = { "message": .message, "timestamp": .timestamp }
+
+# service = container name -> in Graylog the rule  service == open_webui
+# is enough for a dedicated stream (no separate preset needed).
+.service        = name
+.container_name = name
+if image != "" { .container_image = image }
+.level          = lvl
+.log_type       = "app"
+.preset         = "podman"

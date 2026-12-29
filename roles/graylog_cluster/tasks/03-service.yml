@@ -1,0 +1,109 @@
+---
+# =============================================================================
+# 03-service.yml  -  daemon-reload, pull images, (re)start the units
+# -----------------------------------------------------------------------------
+# Quadlet units are generated, so they cannot be "enabled": the [Install]
+# section in the Quadlet file wires them into default.target at generation
+# time (and with linger the user's default.target starts at boot).
+#
+# Restarts are derived from what 02-configure.yml changed:
+#   pod changed                         -> restart the pod (= every container)
+#   container/image/volume/secret of X  -> restart container X
+# Restarts run one host at a time (throttle: 1). MongoDB uses Notify=healthy,
+# so the next host only restarts its member once the previous one is healthy.
+# =============================================================================
+
+- name: 03-service | Manage units as user {{ graylog_cluster_user }}
+  become: true
+  become_user: "{{ graylog_cluster_user }}"
+  environment: "{{ _graylog_cluster_user_env }}"
+  vars:
+    _changed_secrets: >-
+      {{ _graylog_cluster_secrets_result.results | selectattr('changed') | map(attribute='item.name') | list }}
+    _changed_images: >-
+      {{ _graylog_cluster_images_result.results | selectattr('changed') | map(attribute='item.key') | list }}
+    _changed_volumes: >-
+      {{ _graylog_cluster_volumes_result.results | selectattr('changed') | map(attribute='item.key') | list }}
+    _changed_containers: >-
+      {{ (['mongodb'] if _graylog_cluster_mongodb_result is changed else [])
+         + (['datanode'] if _graylog_cluster_datanode_result is changed else [])
+         + (['server'] if _graylog_cluster_server_result is changed else []) }}
+    _quadlets_changed: >-
+      {{ (_changed_images + _changed_volumes + _changed_containers) | length > 0
+         or _graylog_cluster_pod_result is changed }}
+  block:
+
+    - name: 03-service | Reload systemd user instance (Quadlet generator)
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        scope: user
+      when: _quadlets_changed | bool
+
+    # The generator skips Quadlet files it cannot parse - with only a log
+    # line. Catch that here instead of with "unit not found" later.
+    - name: 03-service | Check that Quadlet generated all units
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - --user
+          - show
+          - --property=LoadState
+          - --value
+          - "{{ _graylog_cluster_pod_service }}"
+          - "{{ _graylog_cluster_containers.mongodb.name }}.service"
+          - "{{ _graylog_cluster_containers.datanode.name }}.service"
+          - "{{ _graylog_cluster_containers.server.name }}.service"
+      register: _graylog_cluster_loadstate
+      changed_when: false
+      failed_when: _graylog_cluster_loadstate.stdout_lines | select | reject('equalto', 'loaded') | list | length > 0
+
+    # Pull first, as units of their own: a slow pull must not run into the
+    # start timeout of the container units. New tag -> pull again.
+    - name: 03-service | Pull images
+      ansible.builtin.systemd_service:
+        name: "{{ item.value.image }}-image.service"
+        state: "{{ 'restarted' if item.key in _changed_images else 'started' }}"
+        scope: user
+      loop: "{{ _graylog_cluster_containers | dict2items }}"
+      loop_control:
+        label: "{{ item.value.image }}-image.service"
+
+    # On the very first run this simply starts the pod with all containers.
+    # Data Node and server retry (RestartSec) until 04-bootstrap.yml has
+    # initiated the replica set.
+    # Not a handler: must happen now, not at the end of the play (handlers/main.yml).
+    - name: 03-service | Restart pod  # noqa: no-handler
+      ansible.builtin.systemd_service:
+        name: "{{ _graylog_cluster_pod_service }}"
+        state: restarted
+        scope: user
+      when: _graylog_cluster_pod_result is changed
+      throttle: 1
+
+    - name: 03-service | Restart changed containers
+      ansible.builtin.systemd_service:
+        name: "{{ item.value.name }}.service"
+        state: restarted
+        scope: user
+      loop: "{{ _graylog_cluster_containers | dict2items }}"
+      loop_control:
+        label: "{{ item.value.name }}.service"
+      when:
+        - _graylog_cluster_pod_result is not changed
+        - >-
+          item.key in _changed_containers
+          or item.key in _changed_images
+          or item.key in _changed_volumes
+          or item.value.secrets | intersect(_changed_secrets) | length > 0
+      throttle: 1
+
+    - name: 03-service | Ensure pod and containers are running
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+        scope: user
+      loop:
+        - "{{ _graylog_cluster_pod_service }}"
+        - "{{ _graylog_cluster_containers.mongodb.name }}.service"
+        - "{{ _graylog_cluster_containers.datanode.name }}.service"
+        - "{{ _graylog_cluster_containers.server.name }}.service"

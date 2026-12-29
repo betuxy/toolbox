@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_graylog_host, vector_graylog_port, vector_graylog_tls, vector_graylog_ca_src, vector_graylog_client_cert_src, vector_graylog_client_key_src, vector_buffer_max_size_mb, vector_buffer_when_full
+
+sinks:
+  graylog:
+    type: socket
+    inputs:
+      - enrich
+    mode: tcp
+    # IPv6 literals need brackets: [2001:db8::1]:12201
+    address: {{ ((('[' ~ vector_graylog_host ~ ']') if ':' in vector_graylog_host else vector_graylog_host) ~ ':' ~ vector_graylog_port) | to_json }}
+    encoding:
+      # GELF; over TCP Vector separates messages with a null byte.
+      codec: gelf
+{% if vector_graylog_tls | bool %}
+    tls:
+      enabled: true
+      # CA that signed Graylog's certificate (from vector_graylog_ca_src).
+      ca_file: {{ _vector_tls_dir }}/graylog-ca.pem
+{% if vector_graylog_client_cert_src | length > 0 %}
+      # mTLS: this host's own certificate (Graylog input with tls_client_auth: required)
+      crt_file: {{ _vector_tls_dir }}/client.pem
+      key_file: {{ _vector_tls_dir }}/client.key
+{% endif %}
+{% endif %}
+    buffer:
+      # Graylog unavailable (restart, maintenance) -> buffer on disk.
+      type: disk
+      max_size: {{ (vector_buffer_max_size_mb | int) * 1024 * 1024 }}     # {{ vector_buffer_max_size_mb }} MB
+      when_full: {{ vector_buffer_when_full }}

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT-0
+---
+# Tested with ansible-core 2.20 (requirements.txt)
+requires_ansible: ">=2.20.0"

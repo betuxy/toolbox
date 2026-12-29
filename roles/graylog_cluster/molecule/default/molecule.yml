@@ -1,0 +1,52 @@
+---
+# Default scenario: a real 3-node cluster on Debian 13 (trixie). Each node is a
+# Podman container with systemd in which the role runs rootless Podman again
+# (nested). Needs ~6 GB RAM and vm.max_map_count >= 262144 on the machine
+# running molecule (the kernel parameter is not namespaced).
+driver:
+  name: podman
+
+platforms:
+  # The nodes resolve each other by name on the network graylog-molecule.
+  - name: graylog-01
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    systemd: always
+    # nested rootless Podman: user namespaces, mounts, /dev/net/tun for pasta
+    privileged: true
+    network: graylog-molecule
+    groups: [graylog_cluster]
+    volumes:
+      # Container storage of user graylog must not live on the overlayfs of
+      # the node container (no overlay on overlay).
+      - graylog-01-home:/var/home/graylog
+  - name: graylog-02
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    systemd: always
+    privileged: true
+    network: graylog-molecule
+    groups: [graylog_cluster]
+    volumes:
+      - graylog-02-home:/var/home/graylog
+  - name: graylog-03
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    systemd: always
+    privileged: true
+    network: graylog-molecule
+    groups: [graylog_cluster]
+    volumes:
+      - graylog-03-home:/var/home/graylog
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_FORCE_COLOR: "true"
+    ANSIBLE_PIPELINING: "true"
+
+verifier:
+  name: ansible

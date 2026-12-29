@@ -1,0 +1,98 @@
+---
+# =============================================================================
+# 01-install.yml  -  APT repository, package, directories
+# =============================================================================
+
+# deb822_repository needs python3-debian on the host (fresh hosts lack it),
+# ca-certificates for HTTPS to the repository.
+- name: 01-install | Install APT repository prerequisites
+  ansible.builtin.apt:
+    name: "{{ _vector_apt_prerequisites }}"
+    update_cache: true
+    cache_valid_time: 3600
+
+# Official Vector APT repository (operated by Datadog). Signed with Vector's
+# own key "Vector Package Signing (COSE)", no longer with the Datadog APT key.
+# deb822_repository writes /etc/apt/sources.list.d/vector.sources and
+# downloads the signing key.
+- name: 01-install | Configure Vector APT repository
+  ansible.builtin.deb822_repository:
+    name: vector
+    types: deb
+    uris: "{{ vector_apt_repo_uri }}"
+    suites: stable
+    components: vector-0
+    # Ansible architecture (x86_64, aarch64, ...) -> Debian name (vars/Debian.yml)
+    architectures: "{{ _vector_apt_architectures[ansible_facts['architecture']] }}"
+    signed_by: "{{ vector_apt_key_url }}"
+    state: present
+  register: _vector_repo
+
+# Refresh package lists only when needed - but then ALWAYS (not via
+# cache_valid_time): if something else ran "apt update" shortly before
+# (bootstrap, another role), the cache counts as fresh, the Vector repo or the
+# new version is missing from it, and the installation fails with
+# "No package matching 'vector'" - on every subsequent run too.
+#   needed = repo new/changed  OR  requested version not installed
+# Deliberate exception to the rule "update_cache + cache_valid_time: 3600".
+- name: 01-install | Get installed Vector version
+  ansible.builtin.command: dpkg-query -W -f=${Version} vector
+  register: _vector_installed
+  check_mode: false          # read-only - run even with --check
+  changed_when: false
+  failed_when: false
+
+- name: 01-install | Refresh package lists (new repository / new version)
+  ansible.builtin.apt:
+    update_cache: true
+  when: _vector_repo is changed or _vector_installed.stdout != vector_package_version
+
+# Install exactly the pinned version.
+#   allow_downgrade             -> also deliberately go back to an older version
+#   allow_change_held_packages  -> may change the version even though the
+#                                  package is on "hold" (see next task)
+#
+# The package ships:
+#   /usr/bin/vector                    the binary
+#   /lib/systemd/system/vector.service the unit (User=vector, Restart=always ...)
+#   user + group "vector"
+#   /var/lib/vector                    data_dir, owned by vector
+- name: 01-install | Install Vector
+  ansible.builtin.apt:
+    name: "vector={{ vector_package_version }}"
+    update_cache: true
+    cache_valid_time: 3600
+    allow_downgrade: true
+    allow_change_held_packages: true
+  notify: Restart vector     # new version -> restart the process
+
+# Hold it again afterwards so "apt upgrade" does not touch Vector.
+- name: 01-install | Put package on hold
+  ansible.builtin.dpkg_selections:
+    name: vector
+    selection: hold
+  when: vector_package_hold | bool
+
+# The package's example config is not used (we start with --config-dir).
+# Delete it so nobody mistakes it for the real config.
+# dpkg respects this: a deleted conffile is NOT restored on updates.
+- name: 01-install | Remove the package's example config
+  ansible.builtin.file:
+    path: "{{ _vector_etc_dir }}/vector.yaml"
+    state: absent
+
+# Directories. Owner root, group vector:
+#   root may write (Ansible), vector may only read (0750 / files 0640).
+# So Vector cannot modify its own config.
+- name: 01-install | Create directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: vector
+    mode: "0750"
+  loop:
+    - "{{ _vector_etc_dir }}"
+    - "{{ _vector_conf_dir }}"
+    - "{{ _vector_vrl_dir }}"
+    - "{{ _vector_tls_dir }}"

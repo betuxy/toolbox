@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: MIT-0
+---
+# =============================================================================
+# vars/main.yml (betuxy.toolbox.graylog_setup)
+# -----------------------------------------------------------------------------
+# Computed data structures for the Terraform templates.
+# =============================================================================
+
+# Provider from GitHub (tasks/provider.yml)
+_graylog_tf_use_github: >-
+  {{ graylog_tf_provider_from_github | bool
+     if graylog_tf_provider_from_github | string | lower != 'auto'
+     else (_graylog_tf_binary | default('') | basename == 'tofu') }}
+_graylog_tf_plugin_dir: "{{ graylog_tf_dir }}/.plugins"
+_graylog_tf_registry_host: "{{ 'registry.opentofu.org' if (_graylog_tf_binary | default('') | basename == 'tofu') else 'registry.terraform.io' }}"
+_graylog_tf_provider_dir: >-
+  {{ _graylog_tf_plugin_dir }}/{{ _graylog_tf_registry_host }}/{{ graylog_tf_provider_source | lower }}/{{
+     graylog_tf_provider_github_version }}/{{ _graylog_tf_platform | default('') }}
+_graylog_tf_github_base: >-
+  https://github.com/{{ graylog_tf_provider_github_repo }}/releases/download/v{{ graylog_tf_provider_github_version }}
+_graylog_tf_github_zip: "terraform-provider-graylog_{{ graylog_tf_provider_github_version }}_{{ _graylog_tf_platform | default('') }}.zip"
+
+# "Host verstummt: <host>" (host went silent) per host running betuxy.toolbox.vector
+_gl_heartbeat_alerts: >-
+  {%- set out = [] -%}
+  {%- for h in graylog_heartbeat_hosts | sort -%}
+  {%- set _ = out.append({
+        'title': 'Host verstummt: ' ~ h,
+        'description': 'Kein Heartbeat von ' ~ h ~ ' (Vector gestoppt, Host aus, Netz weg)',
+        'query': 'event:heartbeat AND source:"' ~ h ~ '"' ~ (' AND NOT sender_mismatch:true' if graylog_sender_ips | length > 0 else ''),
+        'condition': 'count() < 1',
+        'window': graylog_heartbeat_window,
+        'priority': 'high'}) -%}
+  {%- endfor -%}
+  {{ out }}
+
+# "Backup fehlt: <host>" (backup missing)
+_gl_backup_alerts: >-
+  {%- set out = [] -%}
+  {%- for h in graylog_backup_hosts | sort -%}
+  {%- set _ = out.append({
+        'title': 'Backup fehlt: ' ~ h,
+        'description': 'Kein erfolgreiches backup-*.service auf ' ~ h,
+        'query': 'event:backup_success AND source:"' ~ h ~ '"',
+        'condition': 'count() < 1',
+        'window': graylog_backup_window,
+        'every': '1h',
+        'priority': 'high'}) -%}
+  {%- endfor -%}
+  {{ out }}
+
+# Sender check: "|host=ip|host=ip2|..."
+_gl_sender_pairs: >-
+  {%- set out = [] -%}
+  {%- for h, ips in graylog_sender_ips | dictsort -%}
+  {%- for ip in ([ips] if ips is string else ips) -%}
+  {%- set _ = out.append(h ~ '=' ~ ip) -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  |{{ out | join('|') }}|
+
+_gl_sender_rule: |
+  rule "{{ graylog_sender_check_title }}"
+  when
+    has_field("customer") && has_field("gl2_remote_ip") &&
+    !contains(
+      value: "{{ _gl_sender_pairs }}",
+      search: concat(concat("|", to_string($message.source)), concat("=", concat(to_string($message.gl2_remote_ip), "|")))
+    )
+  then
+    set_field("sender_mismatch", true);
+  end
+
+_gl_sender_pipeline: |
+  pipeline "{{ graylog_sender_check_title }}"
+  stage 0 match either
+    rule "{{ graylog_sender_check_title }}";
+  end
+
+_gl_sender_alerts:
+  - title: Absender passt nicht zum Host
+    description: >-
+      Events, deren Absender-IP (gl2_remote_ip) nicht zum Host (source) passt:
+      gefaelschte Events, falsch konfigurierter Host oder neue IP (graylog_sender_ips anpassen)
+    query: "sender_mismatch:true"
+    condition: "count() > 0"
+    group_by: [source, gl2_remote_ip]
+    window: 5m
+    priority: high
+
+_gl_all_alerts: >-
+  {{ graylog_alerts + graylog_alerts_extra + _gl_heartbeat_alerts + _gl_backup_alerts
+     + (_gl_sender_alerts if graylog_sender_ips | length > 0 else []) }}

@@ -1,0 +1,43 @@
+---
+# =============================================================================
+# tasks/provider.yml (betuxy.toolbox.graylog_setup)
+# -----------------------------------------------------------------------------
+# Installs the Graylog provider from its GitHub release into a local plugin
+# directory and lets "init" use it (-plugin-dir) instead of a registry.
+# Needed for OpenTofu: Ultrafenrir/graylog is only published in the Terraform
+# registry, whose terms limit it to Terraform. The zip is verified against the
+# release's SHA256SUMS.
+# =============================================================================
+
+- name: Provider | Determine controller platform
+  ansible.builtin.set_fact:
+    _graylog_tf_platform: >-
+      {{ lookup('ansible.builtin.pipe', 'uname -s') | lower }}_{{
+         {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}[lookup('ansible.builtin.pipe', 'uname -m')] }}
+  run_once: true
+
+- name: Provider | Create plugin directory
+  ansible.builtin.file:
+    path: "{{ _graylog_tf_provider_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  run_once: true
+
+- name: Provider | Download and verify release zip
+  ansible.builtin.get_url:
+    url: "{{ _graylog_tf_github_base }}/{{ _graylog_tf_github_zip }}"
+    dest: "{{ graylog_tf_dir }}/{{ _graylog_tf_github_zip }}"
+    checksum: "sha256:{{ _graylog_tf_github_base }}/terraform-provider-graylog_{{ graylog_tf_provider_github_version }}_SHA256SUMS"
+    mode: "0644"
+  delegate_to: localhost
+  run_once: true
+
+- name: Provider | Unpack into the plugin directory
+  ansible.builtin.unarchive:
+    src: "{{ graylog_tf_dir }}/{{ _graylog_tf_github_zip }}"
+    dest: "{{ _graylog_tf_provider_dir }}"
+    remote_src: true
+    creates: "{{ _graylog_tf_provider_dir }}/terraform-provider-graylog_v{{ graylog_tf_provider_github_version }}"
+  delegate_to: localhost
+  run_once: true

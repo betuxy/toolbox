@@ -1,0 +1,68 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets*, vector_heartbeat_interval_secs
+# Active presets: {{ _vector_preset_names | join(', ') }}
+{#
+  Maintainer notes (not rendered):
+  00-base.yaml  -  base for every host
+  Vector reads ALL *.yaml in {{ _vector_conf_dir }} and merges them into ONE config:
+
+    [Preset-Sources] -> preset_<name> -> tag -> enrich -> graylog (sink)
+                        ^ <preset>.yaml  ^ here  ^ here   ^ 10-sink-graylog.yaml
+#}
+
+# Disk buffer and read positions (only writable path, ReadWritePaths=).
+data_dir: /var/lib/vector
+
+# -----------------------------------------------------------------------------
+# Heartbeat: every {{ vector_heartbeat_interval_secs }} s one event "event:heartbeat"
+# -> Graylog alert "host went silent". Runs through preset_heartbeat.
+# -----------------------------------------------------------------------------
+sources:
+  heartbeat_in:
+    type: internal_metrics
+    scrape_interval_secs: {{ vector_heartbeat_interval_secs | int }}
+
+transforms:
+  # Of all internal metrics keep only the uptime.
+  heartbeat_filter:
+    type: filter
+    inputs:
+      - heartbeat_in
+    condition: .name == "uptime_seconds"
+
+  # Metric -> log event (GELF only supports logs).
+  heartbeat_log:
+    type: metric_to_log
+    inputs:
+      - heartbeat_filter
+
+  preset_heartbeat:
+    type: remap
+    inputs:
+      - heartbeat_log
+    file: {{ _vector_vrl_dir }}/heartbeat.vrl
+
+  # ---------------------------------------------------------------------------
+  # tag: search fields for Graylog (severity, category, event, ...)
+  # Ansible knows the active presets -> explicit list instead of wildcard "preset_*".
+  # ---------------------------------------------------------------------------
+  tag:
+    type: remap
+    inputs:
+      - preset_heartbeat
+{% for name in _vector_preset_names %}
+      - preset_{{ name }}
+{% endfor %}
+    file: {{ _vector_vrl_dir }}/tags.vrl
+
+  # ---------------------------------------------------------------------------
+  # enrich: host/env/role/customer, custom filters, IP truncation, flatten.
+  # Runs AFTER tag, so a client_ip found there gets truncated.
+  # ---------------------------------------------------------------------------
+  enrich:
+    type: remap
+    inputs:
+      - tag
+    file: {{ _vector_vrl_dir }}/enrich.vrl
+    drop_on_abort: true     # empty lines + vector_drop_conditions

@@ -1,0 +1,24 @@
+---
+# =============================================================================
+# tasks/main.yml  -  order of steps
+# -----------------------------------------------------------------------------
+#  00-checks     facts, OS, validate inputs BEFORE anything changes on the host
+#  01-install    APT repository, package (pinned), directories
+#  02-configure  fill conf.d + vrl, /etc/default/vector, delete stale files,
+#                validate
+#  03-service    write the systemd drop-in, enable and start the service
+# Restarts/reloads happen at the end via handlers (handlers/main.yml),
+# and only if something actually changed.
+# =============================================================================
+
+- name: Main | Import 00-checks.yml
+  ansible.builtin.import_tasks: 00-checks.yml
+
+- name: Main | Import 01-install.yml
+  ansible.builtin.import_tasks: 01-install.yml
+
+- name: Main | Import 02-configure.yml
+  ansible.builtin.import_tasks: 02-configure.yml
+
+- name: Main | Import 03-service.yml
+  ansible.builtin.import_tasks: 03-service.yml

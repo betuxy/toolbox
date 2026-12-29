@@ -1,0 +1,34 @@
+---
+# group_vars/prod_web.yml  -  prod-web-01..03
+vector_customer: acme
+
+# journald comes from vector_presets_default (every host).
+vector_presets:
+  - name: apache_access
+    # Customize a built-in preset: also read the logs of a second webroot
+    sources:
+      apache_access_in:
+        include:
+          - /var/log/apache2/*access*.log
+          - /srv/shop/logs/access.log
+  - name: apache_error
+  - name: php_fpm
+  - name: typo3           # automatically gives Vector the group www-data
+
+vector_graylog_host: "graylog.example.net"
+vector_graylog_port: 12201
+vector_graylog_tls: true
+vector_graylog_ca_src: "{{ playbook_dir }}/files/tls/graylog-ca.pem"
+
+vector_healthcheck_paths:
+  - /healthcheck
+  - /server-status
+
+# Fixed fields on every event
+vector_extra_fields:
+  - name: datacenter
+    value: dc1
+
+# Custom filter: bots probing WordPress paths (there is no WordPress here)
+vector_drop_conditions:
+  - '.preset == "apache_access" && .status == 404 && starts_with(string(.path) ?? "", "/wp-")'

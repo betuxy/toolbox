@@ -1,0 +1,52 @@
+---
+# =============================================================================
+# 03-service.yml  -  write the systemd drop-in, start the service
+# =============================================================================
+
+# Which groups exist on this host at all?
+# getent writes the result to ansible_facts.getent_group.
+- name: 03-service | Get existing groups
+  ansible.builtin.getent:
+    database: group
+
+# Only groups that exist. An unknown group in SupplementaryGroups= would
+# prevent the service from starting at all
+# (e.g. www-data on a DB server without a web server).
+- name: 03-service | Determine supplementary groups for the unit
+  ansible.builtin.set_fact:
+    _vector_groups_on_host: >-
+      {{ _vector_wanted_groups
+         | select('in', ansible_facts.getent_group)
+         | list }}
+
+- name: 03-service | Create drop-in directory
+  ansible.builtin.file:
+    path: "{{ _vector_dropin_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Drop-in with: --config-dir, SupplementaryGroups, hardening.
+# Change -> daemon-reload + restart (handler), because systemd only applies
+# unit settings at start.
+- name: 03-service | Write systemd drop-in
+  ansible.builtin.template:
+    src: vector-override.conf.j2
+    dest: "{{ _vector_dropin_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart vector
+
+# On the first run systemd must know the new drop-in BEFORE the service
+# starts -> daemon_reload directly here, not only in the handler.
+#   enabled: true  -> starts at boot (regular package unit)
+#   state: started -> if already running, nothing happens; reload/restart
+#                     are done by the handlers at the end
+- name: 03-service | Enable and start Vector
+  ansible.builtin.systemd_service:
+    name: vector
+    enabled: true
+    state: started
+    daemon_reload: true

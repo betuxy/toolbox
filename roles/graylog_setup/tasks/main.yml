@@ -1,0 +1,132 @@
+---
+# =============================================================================
+# tasks/main.yml (betuxy.toolbox.graylog_setup)
+# -----------------------------------------------------------------------------
+# Graylog 7.x as Code via Terraform (Ultrafenrir/graylog Provider)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 0. PKI & certificates (created on the controller, optionally copied to the host)
+# -----------------------------------------------------------------------------
+- name: Main | Prepare PKI and TLS certificates
+  ansible.builtin.include_tasks: certs.yml
+  when: graylog_generate_certs | default(true) | bool
+  tags: [certs, certs_renew, pki]
+
+- name: Main | Assert API credentials are set
+  ansible.builtin.assert:
+    that:
+      - graylog_api_user | length > 0
+      - graylog_api_password | length > 0
+    fail_msg: "graylog_api_user / graylog_api_password are not set"
+    quiet: true
+
+- name: Main | Wait for the Graylog API
+  ansible.builtin.uri:
+    url: "{{ graylog_api_url }}/system/lbstatus"
+    validate_certs: false
+  register: _gl_status
+  retries: 30
+  delay: 5
+  until: _gl_status.status is defined and _gl_status.status == 200
+  check_mode: false
+  delegate_to: localhost
+  run_once: true
+
+- name: Main | Create Terraform directory
+  ansible.builtin.file:
+    path: "{{ graylog_tf_dir }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  run_once: true
+
+- name: Main | Render Terraform configuration
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ graylog_tf_dir }}/{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: main.tf.j2,          dest: main.tf }
+    - { src: inputs.tf.j2,        dest: inputs.tf }
+    - { src: index_sets.tf.j2,    dest: index_sets.tf }
+    - { src: streams.tf.j2,       dest: streams.tf }
+    - { src: pipelines.tf.j2,     dest: pipelines.tf }
+    - { src: notifications.tf.j2, dest: notifications.tf }
+    - { src: alerts.tf.j2,        dest: alerts.tf }
+  delegate_to: localhost
+  run_once: true
+
+# community.general.terraform only looks for "terraform" itself: resolve the
+# binary here (graylog_tf_binary_path, else terraform, else tofu in PATH).
+- name: Main | Find terraform or tofu on the controller
+  ansible.builtin.set_fact:
+    _graylog_tf_binary: >-
+      {{ graylog_tf_binary_path if graylog_tf_binary_path | length > 0
+         else lookup('ansible.builtin.pipe', 'command -v terraform || command -v tofu || true') }}
+  run_once: true
+
+- name: Main | Assert terraform or tofu was found
+  ansible.builtin.assert:
+    that: _graylog_tf_binary | length > 0
+    fail_msg: "Neither terraform nor tofu found in PATH on the controller - install one or set graylog_tf_binary_path."
+    quiet: true
+  run_once: true
+
+- name: Main | Install provider from GitHub release
+  ansible.builtin.include_tasks: provider.yml
+  when: _graylog_tf_use_github | bool
+
+# Terraform run via community.general.terraform.
+- name: Main | Terraform init and apply
+  community.general.terraform:
+    project_path: "{{ graylog_tf_dir }}"
+    state: "{{ graylog_tf_state }}"
+    force_init: "{{ graylog_tf_force_init }}"
+    binary_path: "{{ _graylog_tf_binary }}"
+    plugin_paths: "{{ [_graylog_tf_plugin_dir] if _graylog_tf_use_github | bool else omit }}"
+  register: _tf_result
+  environment:
+    https_proxy: "{{ lookup('env', 'https_proxy') | default(lookup('env',
+    'HTTPS_PROXY'), true) | default(omit, true) }}"
+    http_proxy: "{{ lookup('env', 'http_proxy') | default(lookup('env',
+    'HTTP_PROXY'), true) | default(omit, true) }}"
+    no_proxy: "{{ lookup('env', 'no_proxy') | default(lookup('env',
+    'NO_PROXY'), true) | default(omit, true) }}"
+  delegate_to: localhost
+  run_once: true
+  become: false
+
+# -----------------------------------------------------------------------------
+# Dashboards (standard dashboards via the native Graylog 7 Views API)
+# -----------------------------------------------------------------------------
+- name: Main | Manage dashboards
+  when: graylog_dashboards_enabled | default(true) | bool
+  delegate_to: localhost
+  run_once: true
+  block:
+    - name: Main | Create or update dashboards
+      betuxy.toolbox.graylog_object:
+        url: "{{ graylog_api_url }}"
+        user: "{{ graylog_api_user }}"
+        password: "{{ graylog_api_password }}"
+        validate_certs: "{{ graylog_api_validate_certs }}"
+        ca_path: "{{ graylog_api_ca_path | default(omit, true) }}"
+        kind: dashboard
+        title: "{{ item.title }}"
+        spec: "{{ item }}"
+      loop: "{{ graylog_dashboards + graylog_dashboards_extra }}"
+      loop_control:
+        label: "{{ item.title }}"
+
+    - name: Main | Remove old dashboards
+      betuxy.toolbox.graylog_object:
+        url: "{{ graylog_api_url }}"
+        user: "{{ graylog_api_user }}"
+        password: "{{ graylog_api_password }}"
+        validate_certs: "{{ graylog_api_validate_certs }}"
+        ca_path: "{{ graylog_api_ca_path | default(omit, true) }}"
+        kind: dashboard
+        state: prune
+        keep: "{{ (graylog_dashboards + graylog_dashboards_extra) | map(attribute='title') | list }}"
+      when: graylog_prune_dashboards | default(true) | bool

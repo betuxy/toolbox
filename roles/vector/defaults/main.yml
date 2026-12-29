@@ -1,0 +1,217 @@
+---
+# =============================================================================
+# defaults/main.yml  (betuxy.toolbox.vector)
+# -----------------------------------------------------------------------------
+# Everything here may be overridden in the inventory (group_vars / host_vars).
+# betuxy.toolbox.vector renders the ENTIRE Vector config from Jinja2 templates
+# (templates/conf.d, templates/vrl). The values below go directly into the
+# rendered files - not into environment variables.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Package
+# -----------------------------------------------------------------------------
+vector_version: "0.61.0"
+vector_package_version: "{{ vector_version }}-1"
+# "hold": apt upgrade does not update Vector as a side effect.
+vector_package_hold: true
+
+# APT repository. The key is "Vector Package Signing (COSE)",
+# fingerprint FBC83025C7F26E39DBCCDCD9ED518768DAA61968 (source: setup.vector.dev).
+# The former DATADOG_APT_KEY_CURRENT no longer signs the repository.
+vector_apt_repo_uri: https://apt.vector.dev/
+vector_apt_key_url: https://install.datadoghq.com/vector/keys/vector-packages.asc
+
+# -----------------------------------------------------------------------------
+# Presets (log sources)
+# -----------------------------------------------------------------------------
+# Three layers, merged by "name" (later layers win, dicts merge recursively,
+# lists are replaced):
+#   vector_presets_default     -> every host (base layer)
+#   vector_presets             -> per group (group_vars)
+#   vector_presets_additional  -> per host (host_vars)
+#
+# An entry with the name of a built-in preset (vars/main.yml) enables it and may
+# override its settings; "enabled: false" disables it again. Any other name is a
+# custom preset and needs "sources" and "vrl". Example:
+#
+# vector_presets:
+#   - name: apache_access                 # built-in, with a second webroot
+#     sources:
+#       apache_access_in:
+#         include: [/var/log/apache2/*access*.log, /srv/shop/logs/access.log]
+#   - name: shop_worker                   # custom preset
+#     description: Shop worker
+#     groups: [www-data]                  # for reading the logs
+#     sources:
+#       shop_worker_in:
+#         type: file
+#         include: [/var/www/shop/var/log/worker*.log]
+#     drop_on_abort: true                 # "abort" in the VRL drops the event
+#     vrl: |
+#       .service = "shop_worker"
+#       .log_type = "app"
+#
+# vector_presets_additional:              # host_vars: this host has no shop worker
+#   - name: shop_worker
+#     enabled: false
+vector_presets_default:
+  - name: journald
+vector_presets: []
+vector_presets_additional: []
+
+# -----------------------------------------------------------------------------
+# Classification -> fields host / env / role / customer on EVERY event
+# -----------------------------------------------------------------------------
+# Default from the hostname: prod-web-01 -> env=prod, role=web
+vector_env: "{{ inventory_hostname.split('-')[0] }}"
+vector_role: "{{ (inventory_hostname.split('-') + ['unknown', 'unknown'])[1] }}"
+vector_env_allowed: [prod, test, dev, int, internal]
+
+# Customer (REQUIRED, a-z 0-9 - _), e.g. in the customer group's group_vars.
+vector_customer: ""
+
+# Additional fixed fields on every event, layered like the presets, e.g.
+#   vector_extra_fields:
+#     - { name: datacenter, value: dc1 }
+# Field names: a-z, 0-9, _ ; values: text, number, true/false.
+vector_extra_fields_default: []
+vector_extra_fields: []
+vector_extra_fields_additional: []
+
+# -----------------------------------------------------------------------------
+# Filters
+# -----------------------------------------------------------------------------
+# Drop access log lines with these paths (apache, nginx, haproxy).
+vector_healthcheck_paths:
+  - /healthcheck
+
+# Custom drop rules: VRL conditions checked for EVERY event after tag
+# (in enrich.vrl). true -> the event is dropped.
+# Must be error-free (vector validate checks this on rollout). Examples:
+#   - '.preset == "apache_access" && .status == 404 && starts_with(string(.path) ?? "", "/wp-")'
+#   - '.service == "CRON" && .level == 6'
+#   - 'match(string(.message) ?? "", r''^pam_unix\(cron:session\)'')'
+vector_drop_conditions: []
+
+# journald: drop Ansible module calls ("ansible-<module> Invoked with ...").
+vector_journald_drop_ansible: true
+
+# journald: these programs -> log_type "audit" (security stream).
+vector_journald_audit_identifiers: [sshd, sudo, su, systemd-logind]
+
+# Mask query parameters: values of these parameters -> "***". Applied centrally
+# in enrich.vrl to EVERY text field of all presets (path, query, referrer, message ...).
+# Entries are regex fragments (case-insensitive), e.g. "api_?key".
+vector_mask_query_params:
+  - pass(?:word|wd)?
+  - pw
+  - pwd
+  - token
+  - access_token
+  - refresh_token
+  - id_token
+  - api_?key
+  - apikey
+  - key
+  - secret
+  - session
+  - sess
+  - sid
+  - phpsessid
+  - auth
+  - authorization
+  - code
+  - signature
+  - sig
+  - hash
+  - otp
+  - email
+  - e-?mail
+  - mail
+
+# Mask secrets in all text fields (enrich.vrl): private keys,
+# user:pass@ in URLs, Authorization/Bearer, password=/secret=/api_key=/..._token=,
+# "mysql -pSecret", JWT, AWS/GitHub/GitLab/Slack/Stripe tokens.
+vector_mask_secrets: true
+
+# Additional custom patterns (regex without ', replacement may use $1 ...):
+#   - { regex: '(?i)(customer_no=)\d+', replace: '$1***' }
+#   - { regex: 'IBAN [A-Z]{2}\d{2}[A-Z0-9 ]{10,30}', replace: 'IBAN ***' }
+vector_mask_patterns: []
+
+# Truncate client IPs (GDPR): IPv4 to /24, IPv6 to /48.
+vector_anonymize_ip: true
+vector_anonymize_ipv4_prefix: 24
+vector_anonymize_ipv6_prefix: 48
+
+# -----------------------------------------------------------------------------
+# Custom event rules (tags.vrl)
+# -----------------------------------------------------------------------------
+# Layered like the presets. Checked BEFORE the built-in rules; the first matching
+# rule sets .event. Fields:
+#   name      unique rule name (a-z0-9_)
+#   services  list of .service values the rule applies to ("*" = all)
+#   regex     regex on the message, without '; named groups (?P<field>...) become fields
+#   event     value for .event
+#   category  security | web | database | mail | system | app
+#   level     minimum severity 0 (emerg) .. 7 (debug); can only raise severity
+# Example:
+#   vector_tag_rules:
+#     - name: shop_payment_failed
+#       services: [shop-worker]
+#       regex: 'payment failed for order (?P<order_id>\d+)'
+#       event: shop_payment_failed
+#       category: app
+#       level: 3
+vector_tag_rules_default: []
+vector_tag_rules: []
+vector_tag_rules_additional: []
+
+# -----------------------------------------------------------------------------
+# Heartbeat (Graylog alert "host went silent")
+# -----------------------------------------------------------------------------
+vector_heartbeat_interval_secs: 60
+
+# -----------------------------------------------------------------------------
+# Vector itself
+# -----------------------------------------------------------------------------
+vector_log_level: info
+
+# -----------------------------------------------------------------------------
+# Graylog
+# -----------------------------------------------------------------------------
+# GELF TCP input: a single Graylog node, or for a cluster (betuxy.toolbox.graylog_cluster)
+# a TCP load balancer / round-robin DNS name in front of all nodes. The socket
+# sink connects to exactly one address; with a DNS name it resolves again on
+# every reconnect.
+vector_graylog_host: ""            # required, e.g. graylog.example.net
+vector_graylog_port: 12201         # GELF standard, published by betuxy.toolbox.graylog_cluster
+vector_graylog_tls: false
+vector_graylog_ca_src: ""          # CA on the controller (TLS only)
+
+# mTLS: Vector authenticates to Graylog with its own certificate. The Graylog
+# input then only accepts hosts with a valid certificate
+# (betuxy.toolbox.graylog_setup: tls_client_ca_file). One certificate per host (CN = hostname),
+# signed by the CA Graylog trusts. Put the key in the vault, e.g.
+#   vector_graylog_client_cert_src: "{{ playbook_dir }}/files/tls/{{ inventory_hostname }}.pem"
+#   vector_graylog_client_key_src:  "{{ playbook_dir }}/files/tls/{{ inventory_hostname }}.key"   # ansible-vault
+# Empty = no client certificate (server TLS only).
+vector_graylog_client_cert_src: ""
+vector_graylog_client_key_src: ""
+
+# Disk buffer while Graylog is unavailable. when_full: block = drop nothing,
+# drop_newest = rather drop new events than stop reading.
+vector_buffer_max_size_mb: 512
+vector_buffer_when_full: block
+
+# -----------------------------------------------------------------------------
+# Hardening of the systemd unit (templates/vector-override.conf.j2)
+# -----------------------------------------------------------------------------
+vector_systemd_hardening: true
+
+# -----------------------------------------------------------------------------
+# Tests only: render files below this directory instead of /.
+# Leave empty in real use.
+# -----------------------------------------------------------------------------
+vector_render_root: ""

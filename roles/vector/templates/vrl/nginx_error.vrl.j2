@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: nginx_error)
+# 2026/11/18 10:00:00 [error] 123#123: *1 open() "..." failed, client: 1.2.3.4, server: x, request: "GET / HTTP/1.1", host: "x"
+p, err = parse_nginx_log(string(.message) ?? "", "error")
+if err == null {
+  # severity (error, warn, crit ...) is evaluated by tags.vrl
+  .severity = p.severity
+  if exists(p.client) { .client_ip = p.client }
+  if exists(p.server) { .site = p.server }
+  if exists(p.request) { .request = p.request }
+}
+
+.service  = "nginx"
+.log_type = "error"
+.preset   = "nginx_error"

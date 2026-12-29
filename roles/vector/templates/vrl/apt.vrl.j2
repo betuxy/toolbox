@@ -1,0 +1,46 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: apt)
+msg = string(.message) ?? ""
+
+if starts_with(strip_whitespace(msg), "Start-Date:") {
+  # --- history.log: one block per apt run ---------------------------------------
+  c, err = parse_regex(msg, r'(?m)^Commandline: (?P<cmd>.*)$')
+  if err == null { .apt_commandline = c.cmd }
+  r, err = parse_regex(msg, r'(?m)^Requested-By: (?P<user>\S+)')
+  if err == null { .user = r.user }
+  # Which action? Upgrade before Install, because "apt upgrade" often has both.
+  a, err = parse_regex(msg, r'(?m)^(?P<action>Upgrade|Install|Remove|Purge|Downgrade|Reinstall): (?P<pkgs>.*)$')
+  if err == null {
+    .event = "pkg_" + downcase(string!(a.action))
+    # Packages are listed as "name:arch (old, new), name2:arch (...)"
+    .apt_packages_count = length(split(string!(a.pkgs), "), "))
+  } else {
+    .event = "pkg_other"
+  }
+  .level = if contains(msg, "Error:") { 3 } else { 5 }
+} else {
+  # --- unattended-upgrades.log ---------------------------------------------------
+  # 2026-11-18 06:25:01,123 INFO Packages that will be upgraded: a b c
+  p, err = parse_regex(msg, r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ (?P<lvl>[A-Z]+) (?P<text>.*)$')
+  if err != null {
+    abort                       # continuation lines without header (dpkg output)
+  }
+  .level = p.lvl
+  text = string!(p.text)
+  if starts_with(text, "Packages that will be upgraded:") {
+    .event = "unattended_upgrade"
+    .apt_packages_count = length(split(strip_whitespace(replace(text, "Packages that will be upgraded:", "")), " "))
+  } else if p.lvl == "ERROR" {
+    .event = "unattended_upgrade_error"
+  } else if contains(text, "All upgrades installed") {
+    .event = "unattended_upgrade_done"
+  } else if p.lvl == "INFO" || p.lvl == "DEBUG" {
+    abort                       # noise ("Checking: ...", "Allowed origins ...")
+  }
+}
+
+.category = "system"
+.service  = "apt"
+.log_type = "system"
+.preset   = "apt"

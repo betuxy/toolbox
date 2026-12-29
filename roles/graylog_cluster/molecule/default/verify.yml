@@ -1,0 +1,148 @@
+---
+- name: Verify
+  hosts: graylog_cluster
+  gather_facts: false
+  vars:
+    _user: graylog
+    # 1 = single instance, otherwise the cluster size
+    _n: "{{ groups['graylog_cluster'] | length }}"
+    _admin: [admin, molecule-admin]
+    _quadlets:
+      - graylog.pod
+      - graylog-mongodb.container
+      - graylog-datanode.container
+      - graylog-server.container
+      - graylog-mongodb.image
+      - graylog-datanode.image
+      - graylog-server.image
+      - graylog-mongodb-data.volume
+      - graylog-datanode-data.volume
+      - graylog-server-data.volume
+  tasks:
+    - name: Verify | Get uid of user graylog
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ _user }}"
+
+    - name: Verify | Run checks as user graylog
+      become: true
+      become_user: "{{ _user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.getent_passwd[_user][1] }}"
+      block:
+        - name: Verify | Stat Quadlet files
+          ansible.builtin.stat:
+            path: "/var/home/{{ _user }}/.config/containers/systemd/{{ item }}"
+          loop: "{{ _quadlets }}"
+          register: _stat
+
+        - name: Verify | Assert all resources are Quadlet files
+          ansible.builtin.assert:
+            that: _stat.results | rejectattr('stat.exists') | list | length == 0
+            fail_msg: "Missing: {{ _stat.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+        - name: Verify | Get state of the units
+          ansible.builtin.command: >-
+            systemctl --user show --property=ActiveState --value
+            graylog-pod.service graylog-mongodb.service graylog-datanode.service graylog-server.service
+          register: _units
+          changed_when: false
+
+        - name: Verify | Assert all units are active
+          ansible.builtin.assert:
+            that: _units.stdout_lines | select | reject('equalto', 'active') | list | length == 0
+            fail_msg: "{{ _units.stdout_lines }}"
+
+        - name: Verify | Get network mode of the pod's infra container
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            podman pod inspect graylog --format '{{ '{{' }}.InfraContainerID{{ '}}' }}'
+            | xargs podman container inspect --format '{{ '{{' }}.HostConfig.NetworkMode{{ '}}' }}'
+          args:
+            executable: /bin/bash
+          register: _netmode
+          changed_when: false
+
+        - name: Verify | Assert pod uses pasta
+          ansible.builtin.assert:
+            that: _netmode.stdout == 'pasta'
+            fail_msg: "Network mode: {{ _netmode.stdout }}"
+
+        - name: Verify | List Podman networks
+          ansible.builtin.command: podman network ls --format '{{ '{{' }}.Name{{ '}}' }}'
+          register: _networks
+          changed_when: false
+
+        - name: Verify | Assert no Podman network was created
+          ansible.builtin.assert:
+            that: _networks.stdout_lines | reject('equalto', 'podman') | list | length == 0
+            fail_msg: "Networks: {{ _networks.stdout_lines }}"
+
+    - name: Verify | List network interfaces
+      ansible.builtin.command: ip -o link show
+      register: _links
+      changed_when: false
+
+    - name: Verify | Assert no bridge or veth interface exists
+      ansible.builtin.assert:
+        that: _links.stdout is not search('podman[0-9]|cni|veth|netavark')
+        fail_msg: "{{ _links.stdout_lines }}"
+
+    - name: Verify | List processes not owned by graylog
+      ansible.builtin.command: pgrep -u root -f -a 'graylog.jar|graylog-datanode|mongod|pasta'
+      register: _rootprocs
+      changed_when: false
+      failed_when: _rootprocs.rc not in [0, 1]
+
+    - name: Verify | Assert nothing runs as root
+      ansible.builtin.assert:
+        that: _rootprocs.stdout_lines | length == 0
+        fail_msg: "{{ _rootprocs.stdout_lines }}"
+
+    - name: Verify | Get Graylog cluster nodes
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}:9000/api/system/cluster/nodes"
+        user: "{{ _admin[0] }}"
+        password: "{{ _admin[1] }}"
+        force_basic_auth: true
+        headers:
+          Accept: application/json
+      register: _nodes
+
+    - name: Verify | Assert all Graylog servers, one leader
+      ansible.builtin.assert:
+        that:
+          - _nodes.json.nodes | length == _n | int
+          - _nodes.json.nodes | selectattr('is_leader') | list | length == 1
+
+    - name: Verify | Get indexer cluster health
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}:9000/api/system/indexer/cluster/health"
+        user: "{{ _admin[0] }}"
+        password: "{{ _admin[1] }}"
+        force_basic_auth: true
+        headers:
+          Accept: application/json
+      register: _health
+
+    - name: Verify | Assert indexer cluster is green
+      ansible.builtin.assert:
+        that: _health.json.status == 'green'
+        fail_msg: "{{ _health.json | to_json }}"
+
+    - name: Verify | Get Data Nodes
+      ansible.builtin.uri:
+        url: "http://{{ inventory_hostname }}:9000/api/system/cluster/datanodes"
+        user: "{{ _admin[0] }}"
+        password: "{{ _admin[1] }}"
+        force_basic_auth: true
+        headers:
+          Accept: application/json
+      register: _datanodes
+      run_once: true
+
+    - name: Verify | Assert all Data Nodes are available
+      ansible.builtin.assert:
+        that: _datanodes.json['elements'] | selectattr('datanode_status', 'equalto', 'AVAILABLE') | list | length == _n | int
+        fail_msg: "{{ _datanodes.json | to_json }}"
+      run_once: true

@@ -1,0 +1,125 @@
+---
+# =============================================================================
+# 04-bootstrap.yml  -  bootstrap the cluster and wait until it is healthy
+# -----------------------------------------------------------------------------
+#  MongoDB  bootstrap node: initiate replica set, create admin + graylog user
+#           (idempotent: templates/mongodb-bootstrap.js.j2)
+#           every node: wait until its member is PRIMARY or SECONDARY
+#  Graylog  every node: wait for the server's load balancer status ALIVE.
+#           On the first run the bootstrap node's server creates the CA
+#           (selfsigned_startup) and the Data Nodes get their certificates.
+#  Cluster  once: all servers and all Data Nodes have joined.
+# =============================================================================
+
+- name: 04-bootstrap | Bootstrap and verify as user {{ graylog_cluster_user }}
+  become: true
+  become_user: "{{ graylog_cluster_user }}"
+  environment: "{{ _graylog_cluster_user_env }}"
+  block:
+
+    # replSetInitiate checks that every member is reachable.
+    - name: 04-bootstrap | Wait until all MongoDB members are reachable
+      ansible.builtin.wait_for:
+        host: "{{ item.address }}"
+        port: "{{ graylog_cluster_mongodb_port }}"
+        timeout: "{{ graylog_cluster_wait_retries | int * 5 }}"
+      loop: "{{ _graylog_cluster_nodes }}"
+      loop_control:
+        label: "{{ item.address }}:{{ graylog_cluster_mongodb_port }}"
+      when: _graylog_cluster_is_bootstrap_node | bool
+
+    # Credentials go in via stdin only (not in argv, not on disk).
+    - name: 04-bootstrap | Bootstrap MongoDB replica set and users
+      ansible.builtin.command:
+        argv: "{{ _graylog_cluster_mongosh_argv + ['--file', '/dev/stdin'] }}"
+        stdin: "{{ lookup('ansible.builtin.template', 'mongodb-bootstrap.js.j2') }}"
+      register: _graylog_cluster_mongodb_bootstrap_result
+      changed_when: (_graylog_cluster_mongodb_bootstrap_result.stdout_lines | last | from_json).changed
+      when: _graylog_cluster_is_bootstrap_node | bool
+      no_log: "{{ graylog_cluster_no_log | bool }}"
+
+    - name: 04-bootstrap | Show MongoDB bootstrap result
+      ansible.builtin.debug:
+        msg: "{{ _graylog_cluster_mongodb_bootstrap_result.stdout_lines | last | from_json }}"
+      when:
+        - _graylog_cluster_is_bootstrap_node | bool
+        - _graylog_cluster_mongodb_bootstrap_result is changed
+          or (_graylog_cluster_mongodb_bootstrap_result.stdout_lines | last | from_json).warnings | length > 0
+
+    # "hello" needs no authentication.
+    - name: 04-bootstrap | Wait until the local MongoDB member is PRIMARY or SECONDARY
+      ansible.builtin.command:
+        argv: "{{ _graylog_cluster_mongosh_argv + ['--eval', _script] }}"
+      vars:
+        _script: "const h = db.hello(); print(h.isWritablePrimary || h.secondary ? 'ready' : 'waiting')"
+      register: _graylog_cluster_mongodb_member
+      until: _graylog_cluster_mongodb_member.stdout == 'ready'
+      retries: "{{ graylog_cluster_wait_retries }}"
+      delay: 5
+      changed_when: false
+
+    # ALIVE = server fully started and processing (also needs a working
+    # connection to the Data Node cluster).
+    - name: 04-bootstrap | Wait for the Graylog server to be ALIVE
+      ansible.builtin.uri:
+        url: "{{ _graylog_cluster_api_url }}/system/lbstatus"
+        return_content: true
+      register: _graylog_cluster_lbstatus
+      until: _graylog_cluster_lbstatus.status == 200 and 'ALIVE' in _graylog_cluster_lbstatus.content
+      retries: "{{ graylog_cluster_wait_retries }}"
+      delay: 5
+
+    - name: 04-bootstrap | Wait until all Graylog servers joined the cluster
+      ansible.builtin.uri:
+        url: "{{ _graylog_cluster_api_url }}/system/cluster/nodes"
+        user: "{{ graylog_cluster_root_username }}"
+        password: "{{ graylog_cluster_root_password }}"
+        force_basic_auth: true
+        headers:
+          Accept: application/json
+      register: _graylog_cluster_server_nodes
+      until: >-
+        _graylog_cluster_server_nodes.status == 200
+        and _graylog_cluster_server_nodes.json.nodes | length == _graylog_cluster_nodes | length
+      retries: "{{ graylog_cluster_wait_retries }}"
+      delay: 5
+      run_once: true
+      no_log: "{{ graylog_cluster_no_log | bool }}"
+
+    # A Data Node is AVAILABLE once it has its certificate and its OpenSearch
+    # process joined the cluster.
+    - name: 04-bootstrap | Wait until all Data Nodes are AVAILABLE
+      ansible.builtin.uri:
+        url: "{{ _graylog_cluster_api_url }}/system/cluster/datanodes"
+        user: "{{ graylog_cluster_root_username }}"
+        password: "{{ graylog_cluster_root_password }}"
+        force_basic_auth: true
+        headers:
+          Accept: application/json
+      register: _graylog_cluster_datanodes
+      until: >-
+        _graylog_cluster_datanodes.status == 200
+        and _graylog_cluster_datanodes.json['elements']
+            | selectattr('datanode_status', 'equalto', 'AVAILABLE') | list | length
+            == _graylog_cluster_nodes | length
+      retries: "{{ graylog_cluster_wait_retries }}"
+      delay: 5
+      run_once: true
+      no_log: "{{ graylog_cluster_no_log | bool }}"
+
+    - name: 04-bootstrap | Wait until the Data Node cluster is healthy
+      ansible.builtin.uri:
+        url: "{{ _graylog_cluster_api_url }}/system/indexer/cluster/health"
+        user: "{{ graylog_cluster_root_username }}"
+        password: "{{ graylog_cluster_root_password }}"
+        force_basic_auth: true
+        headers:
+          Accept: application/json
+      register: _graylog_cluster_indexer_health
+      until: >-
+        _graylog_cluster_indexer_health.status == 200
+        and _graylog_cluster_indexer_health.json.status in ['green', 'yellow']
+      retries: "{{ graylog_cluster_wait_retries }}"
+      delay: 5
+      run_once: true
+      no_log: "{{ graylog_cluster_no_log | bool }}"

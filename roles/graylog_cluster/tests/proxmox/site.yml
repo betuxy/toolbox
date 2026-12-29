@@ -1,0 +1,11 @@
+---
+- name: Apply graylog_cluster
+  hosts: graylog_cluster
+  become: true
+  gather_facts: false
+  vars_files:
+    - secrets.yml
+  tasks:
+    - name: Site | Include role betuxy.toolbox.graylog_cluster
+      ansible.builtin.include_role:
+        name: betuxy.toolbox.graylog_cluster

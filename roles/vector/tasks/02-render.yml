@@ -1,0 +1,96 @@
+---
+# =============================================================================
+# 02-render.yml  -  render ALL config files from Jinja2 templates
+# -----------------------------------------------------------------------------
+# Imported by 02-configure.yml. With vector_render_root set, the files are
+# written below that directory instead of / (for tests).
+#
+#   templates/conf.d/00-base.yaml.j2        -> conf.d/00-base.yaml
+#   templates/conf.d/10-sink-graylog.yaml.j2-> conf.d/10-sink-graylog.yaml
+#   templates/conf.d/preset.yaml.j2         -> conf.d/<preset>.yaml  (per active preset)
+#   templates/vrl/<preset>.vrl.j2           -> vrl/<preset>.vrl
+#
+# Permissions: root:vector 0640 -> Vector may read, but not modify.
+# No notify here: 02-configure.yml decides based on the results.
+# =============================================================================
+
+- name: 02-render | Render base files (heartbeat, tag, enrich, Graylog sink)
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ vector_render_root }}{{ _vector_etc_dir }}/{{ item.dest }}"
+    owner: "{{ _owner }}"
+    group: "{{ _group }}"
+    mode: "{{ _mode }}"
+  loop: "{{ _vector_base_templates }}"
+  loop_control: { label: "{{ item.dest }}" }
+  register: _render_base
+
+- name: 02-render | Copy CA for Graylog TLS
+  ansible.builtin.copy:
+    src: "{{ vector_graylog_ca_src }}"
+    dest: "{{ vector_render_root }}{{ _vector_tls_dir }}/graylog-ca.pem"
+    owner: "{{ _owner }}"
+    group: "{{ _group }}"
+    mode: "{{ _mode }}"
+  register: _render_ca
+  when: vector_graylog_tls | bool
+
+# mTLS: certificate + key of this host. copy decrypts vault-encrypted files
+# itself. Key: readable only by root and group vector.
+- name: 02-render | Copy client certificate for mTLS
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ vector_render_root }}{{ _vector_tls_dir }}/{{ item.dest }}"
+    owner: "{{ _owner }}"
+    group: "{{ _group }}"
+    mode: "0640"
+  loop:
+    - { src: "{{ vector_graylog_client_cert_src }}", dest: client.pem }
+    - { src: "{{ vector_graylog_client_key_src }}", dest: client.key }
+  loop_control: { label: "{{ item.dest }}" }
+  no_log: "{{ item.dest == 'client.key' }}"
+  register: _render_client_cert
+  when: vector_graylog_client_cert_src | length > 0
+
+- name: 02-render | Remove client certificate (mTLS off)
+  ansible.builtin.file:
+    path: "{{ vector_render_root }}{{ _vector_tls_dir }}/{{ item }}"
+    state: absent
+  loop: [client.pem, client.key]
+  register: _render_client_cert_rm
+  when: vector_graylog_client_cert_src | length == 0
+
+# Config per active preset (built-in and custom): one generic template.
+- name: 02-render | Render preset configs
+  ansible.builtin.template:
+    src: conf.d/preset.yaml.j2
+    dest: "{{ vector_render_root }}{{ _vector_conf_dir }}/{{ item.name }}.yaml"
+    owner: "{{ _owner }}"
+    group: "{{ _group }}"
+    mode: "{{ _mode }}"
+  loop: "{{ _vector_presets_active }}"
+  loop_control: { label: "{{ item.name }}" }
+  register: _render_conf
+
+# VRL per active preset:
+#   built-in  -> templates/vrl/<name>.vrl.j2
+#   custom    -> "vrl" from the inventory via templates/vrl/_inline.vrl.j2
+- name: 02-render | Render preset VRL programs
+  ansible.builtin.template:
+    src: "{{ ('vrl/' ~ item.name ~ '.vrl.j2') if item.builtin else 'vrl/_inline.vrl.j2' }}"
+    dest: "{{ vector_render_root }}{{ _vector_vrl_dir }}/{{ item.name }}.vrl"
+    owner: "{{ _owner }}"
+    group: "{{ _group }}"
+    mode: "{{ _mode }}"
+  loop: "{{ _vector_presets_active }}"
+  loop_control: { label: "{{ item.name }}" }
+  register: _render_vrl
+
+- name: 02-render | Render env file
+  ansible.builtin.template:
+    src: vector.env.j2
+    dest: "{{ vector_render_root }}{{ _vector_env_file }}"
+    owner: "{{ _owner }}"
+    group: "{{ _group }}"
+    mode: "{{ _mode }}"
+  register: _render_env

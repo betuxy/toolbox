@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: php_fpm)
+
+# Typical line:  [18-Nov-2026 10:00:00] WARNING: [pool www] server reached pm.max_children ...
+# Extract the level -> filterable in Graylog (php_level == "WARNING").
+p, err = parse_regex(string(.message) ?? "", r'^\[(?P<ts>[^\]]+)\] (?P<lvl>[A-Z]+): (?P<msg>.*)$')
+if err == null {
+  .php_level = p.lvl
+  # Time from the line instead of the time it was read (matters when Vector
+  # reads the file later, e.g. after permissions were fixed)
+  .timestamp = parse_timestamp(p.ts, "%d-%b-%Y %H:%M:%S") ?? .timestamp
+}
+
+.service  = "php-fpm"
+.log_type = "error"
+.preset   = "php_fpm"

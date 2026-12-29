@@ -1,0 +1,22 @@
+---
+# Debian 13 (trixie) in a Podman container with systemd.
+driver:
+  name: podman
+
+platforms:
+  # Hostname determines vector_env / vector_role: test-vector-01 -> test / vector
+  - name: test-vector-01
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    systemd: always
+    # systemd hardening (namespaces) needs CAP_SYS_ADMIN in the container
+    privileged: true
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_FORCE_COLOR: "true"
+
+verifier:
+  name: ansible

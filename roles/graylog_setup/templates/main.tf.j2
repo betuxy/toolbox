@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+terraform {
+  required_version = ">= 1.5.0"
+  required_providers {
+    graylog = {
+      source  = "{{ graylog_tf_provider_source }}"
+      version = "{{ graylog_tf_provider_version }}"
+    }
+  }
+}
+
+provider "graylog" {
+  url         = "{{ graylog_api_url }}"
+  auth_method = "{{ graylog_tf_auth_method }}"
+  username    = "{{ graylog_api_user }}"
+  password    = "{{ graylog_api_password }}"
+{% if not graylog_api_validate_certs %}
+  insecure    = true
+{% endif %}
+}

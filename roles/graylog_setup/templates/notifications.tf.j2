@@ -1,0 +1,29 @@
+# {{ ansible_managed }}
+# =============================================================================
+# Notifications (email, webhook, Slack, etc.)
+#   graylog_notifications:
+#     - { title: ops-webhook, type: http, config: { url: "https://..." } }
+#   type: email | http | slack or a full Graylog type (e.g. http-notification-v1).
+# Alerts reference them by title through graylog_notify (per priority) or
+# alert.notifications.
+# =============================================================================
+
+{% for notif in graylog_notifications %}
+{% set notif_slug = notif.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+resource "graylog_event_notification" "notif_{{ notif_slug }}" {
+  title       = {{ notif.title | to_json }}
+  # Graylog type name; short forms are mapped (Graylog 7 rejects "http" etc.)
+  type        = {{ ({'email': 'email-notification-v1', 'http': 'http-notification-v1',
+                     'slack': 'slack-notification-v1'}.get(notif.type, notif.type)) | to_json }}
+  description = {{ (notif.description | default(notif.title)) | to_json }}
+  config      = jsonencode({{ notif.config | to_json }})
+
+  # Provider 0.5.11 reads "type" back empty from Graylog 7 (it lives in
+  # config there) -> without this every run would "update" the notification.
+  # Changing the type of an existing notification needs a new title.
+  lifecycle {
+    ignore_changes = [type]
+  }
+}
+
+{% endfor %}

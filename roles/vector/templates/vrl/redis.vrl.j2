@@ -1,0 +1,32 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: redis)
+{#
+  Maintainer notes (not rendered):
+  redis.vrl
+    1234:M 20 Nov 2026 10:00:00.123 * Ready to accept connections tcp
+    pid:role   time                 level  text
+  Role: M master, S replica, C child process (RDB/AOF), X sentinel
+  Level: . debug   - verbose   * notice   # warning
+  Dropped: debug + verbose (only visible if someone raises loglevel).
+#}
+msg = string(.message) ?? ""
+if strip_whitespace(msg) == "" {
+  abort
+}
+
+p, err = parse_regex(msg, r'^(?P<pid>\d+):(?P<role>[MSCX]) (?P<ts>\d{1,2} [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d\.\d{3}) (?P<lvl>[.*#-]) (?P<text>.*)$')
+if err == null {
+  lvl = string!(p.lvl)
+  if lvl == "." || lvl == "-" {
+    abort
+  }
+  .message    = p.text
+  .level      = if lvl == "#" { "warning" } else { "notice" }
+  .redis_role = get({"M": "master", "S": "replica", "C": "child", "X": "sentinel"}, [string!(p.role)]) ?? null
+  .timestamp  = parse_timestamp(p.ts, "%d %b %Y %H:%M:%S%.3f") ?? .timestamp
+}
+
+.service  = "redis"
+.log_type = "error"
+.preset   = "redis"

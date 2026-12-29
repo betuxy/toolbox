@@ -1,0 +1,28 @@
+---
+# Stop and delete the test VMs (including their snapshots).
+- name: Tear down test VMs
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/community.proxmox.proxmox:
+      api_host: "{{ proxmox_api.api_host }}"
+      api_port: "{{ proxmox_api.api_port }}"
+      api_user: "{{ proxmox_api.api_user }}"
+      api_token_id: "{{ proxmox_api.api_token_id }}"
+      api_token_secret: "{{ lookup('ansible.builtin.env', 'PROXMOX_TOKEN_SECRET') }}"
+      validate_certs: "{{ proxmox_api.validate_certs }}"
+  tasks:
+    - name: Teardown | Stop VMs
+      community.proxmox.proxmox_kvm:
+        node: "{{ proxmox_node }}"
+        vmid: "{{ hostvars[item].vmid }}"
+        state: stopped
+        force: true
+      loop: "{{ groups.graylog_cluster }}"
+
+    - name: Teardown | Remove VMs
+      community.proxmox.proxmox_kvm:
+        node: "{{ proxmox_node }}"
+        vmid: "{{ hostvars[item].vmid }}"
+        state: absent
+      loop: "{{ groups.graylog_cluster }}"

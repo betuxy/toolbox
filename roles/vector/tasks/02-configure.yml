@@ -1,0 +1,74 @@
+---
+# =============================================================================
+# 02-configure.yml  -  render config, delete stale files, validate
+# -----------------------------------------------------------------------------
+# betuxy.toolbox.vector: EVERYTHING in conf.d and vrl is rendered from Jinja2 templates
+# (02-render.yml). Values like health check paths, hostname, customer, skip
+# lists are written directly into the files -> a change only needs a reload.
+# =============================================================================
+
+- name: 02-configure | Import 02-render.yml
+  ansible.builtin.import_tasks: 02-render.yml
+  vars:
+    _owner: root
+    _group: vector
+    _mode: "0640"
+
+# --- Remove disabled presets -------------------------------------------------------
+# When a preset is disabled, its file is still in conf.d and Vector would keep
+# loading it -> delete everything that was not rendered.
+- name: 02-configure | Find existing config files
+  ansible.builtin.find:
+    paths: ["{{ _vector_conf_dir }}", "{{ _vector_vrl_dir }}"]
+    patterns: ["*.yaml", "*.yml", "*.toml", "*.json", "*.vrl"]
+  register: _found
+
+- name: 02-configure | Delete stale files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _found.files | map(attribute='path') | list }}"
+  when: item not in _expected
+  vars:
+    _expected: >-
+      {{ (_vector_base_templates | map(attribute='dest') | map('regex_replace', '^', _vector_etc_dir ~ '/') | list)
+         + (_vector_preset_names | map('regex_replace', '^(.*)$', _vector_conf_dir ~ '/\1.yaml') | list)
+         + (_vector_preset_names | map('regex_replace', '^(.*)$', _vector_vrl_dir ~ '/\1.vrl') | list) }}
+  register: _stale
+
+# --- Validate ------------------------------------------------------------------------
+# Like ExecStartPre: syntax, references, VRL compilation - without connection test.
+# If this fails, the play aborts, handlers do not run, and the running
+# Vector keeps its old config.
+# Runs on EVERY run, not only after changes: after a failure the broken files
+# are already on disk. On the next run nothing is "changed" any more - without
+# this check the run would be green, and only the next restart (ExecStartPre)
+# would fail.
+- name: 02-configure | Validate the complete Vector config
+  ansible.builtin.command: /usr/bin/vector validate --no-environment --config-dir {{ _vector_conf_dir }}
+  environment:
+    VECTOR_LOG: "{{ vector_log_level }}"
+  changed_when: false
+
+# --- Trigger reload / restart ----------------------------------------------------------
+# conf.d/vrl/CA changed      -> reload (ExecReload: validate + SIGHUP).
+# env file changed           -> restart (systemd only reads it at start).
+# client certificate changed -> restart (with an unchanged config a reload does
+#                               not rebuild the sink, the old certificate would stay active).
+- name: 02-configure | Notify reload if config changed
+  ansible.builtin.debug:
+    msg: Vector config changed -> reload
+  changed_when: true
+  when: >-
+    _render_base is changed or _render_ca is changed or _render_conf is changed
+    or _render_vrl is changed or _stale is changed
+  notify: Reload vector
+
+- name: 02-configure | Notify restart if env file or client certificate changed
+  ansible.builtin.debug:
+    msg: Env file or client certificate changed -> restart
+  changed_when: true
+  when: >-
+    _render_env is changed
+    or _render_client_cert is changed or _render_client_cert_rm is changed
+  notify: Restart vector

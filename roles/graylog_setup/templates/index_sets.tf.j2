@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+# =============================================================================
+# Index sets (retention)
+# =============================================================================
+
+{% for idx in graylog_index_sets %}
+{% set _slug = idx.title | regex_replace('[^a-zA-Z0-9_]', '_') | lower %}
+resource "graylog_index_set" "idx_{{ _slug }}" {
+  title        = {{ idx.title | to_json }}
+  index_prefix = {{ idx.index_prefix | to_json }}
+  description  = {{ (idx.description | default(idx.title)) | to_json }}
+  shards       = {{ idx.shards | default(1) | int }}
+  replicas     = {{ idx.replicas | default(0) | int }}
+
+  rotation {
+    class  = "org.graylog2.indexer.rotation.strategies.TimeBasedRotationStrategy"
+    config = {
+      rotation_period = "P1D"
+    }
+  }
+
+  retention {
+    class  = "org.graylog2.indexer.retention.strategies.DeletionRetentionStrategy"
+    config = {
+      max_number_of_indices = "{{ idx.retention_days | default(30) | int }}"
+    }
+  }
+}
+
+{% endfor %}

@@ -1,0 +1,31 @@
+---
+# gather_facts: false on purpose - the role must gather its facts itself.
+- name: Converge
+  hosts: graylog_cluster
+  gather_facts: false
+  vars:
+    # Test values only - real ones belong in Ansible Vault.
+    graylog_cluster_password_secret: molecule-password-secret-0123456789-0123456789-0123456789-0123456789
+    graylog_cluster_root_password: molecule-admin
+    graylog_cluster_mongodb_admin_password: molecule/mongo:admin@pw
+    graylog_cluster_mongodb_password: molecule/mongo:graylog@pw
+    graylog_cluster_mongodb_keyfile: >-
+      bW9sZWN1bGUta2V5ZmlsZS1mb3ItdGhlLWdyYXlsb2ctY2x1c3Rlci1yZXBsaWNhLXNldC0w
+      MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTA=
+    # Small enough for three nodes on one machine.
+    graylog_cluster_server_heap: 512m
+    graylog_cluster_datanode_heap: 512m
+    graylog_cluster_mongodb_cache_size_gb: 0.25
+    # vm.max_map_count is set on the machine running molecule.
+    graylog_cluster_manage_sysctl: false
+    graylog_cluster_input_ports: ["12201/udp", "12201/tcp"]
+    # Layered config: group layer + host layer.
+    graylog_cluster_server_config:
+      root_timezone: Europe/Berlin
+    graylog_cluster_server_config_additional:
+      message_journal_max_size: 1gb
+    graylog_cluster_wait_retries: 120
+  tasks:
+    - name: Converge | Include role betuxy.toolbox.graylog_cluster
+      ansible.builtin.include_role:
+        name: betuxy.toolbox.graylog_cluster

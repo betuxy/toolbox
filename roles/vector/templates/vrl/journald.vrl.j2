@@ -1,0 +1,69 @@
+# {{ ansible_managed }}
+# Managed by the Ansible role betuxy.toolbox.vector - do not edit, changes are overwritten.
+# Configure via inventory variables: vector_presets* (name: journald), vector_journald_drop_ansible, vector_journald_audit_identifiers
+
+# Lines from Podman containers have the field CONTAINER_NAME.
+# They belong to the podman preset -> drop here, otherwise duplicated.
+if exists(.CONTAINER_NAME) {
+  abort
+}
+
+# Save journal fields in variables before rebuilding the event.
+#   SYSLOG_IDENTIFIER = program name (sshd, sudo, kernel, ...)
+#   _SYSTEMD_UNIT     = unit the line comes from
+#   PRIORITY          = syslog level 0 (emerg) .. 7 (debug), as text
+ident = string(.SYSLOG_IDENTIFIER) ?? "system"
+unit  = string(._SYSTEMD_UNIT) ?? ""
+lvl   = to_int(string(.PRIORITY) ?? "6") ?? 6   # string(): without PRIORITY, to_int(null) would be 0 = emerg
+msg   = string(.message) ?? ""
+transport = string(._TRANSPORT) ?? ""
+
+# --- Drop noise ---------------------------------------------------------------
+# Vector itself: drop startup/info output, keep WARN/ERROR (e.g. "Permission
+# denied" while reading a log file - that should be visible in Graylog).
+# Vector writes to stdout -> PRIORITY is always 6, the level is in the text.
+if unit == "vector.service" {
+  if match(msg, r'^\S+\s+ERROR\s') { lvl = 3 } else if match(msg, r'^\S+\s+WARN\s') { lvl = 4 } else { abort }
+}
+{% if _vector_journald_skip | length > 0 %}
+# Programs that another active preset reads from a file
+# (journald_skip in vars/main.yml) -> drop here, otherwise duplicated.
+if includes({{ _vector_journald_skip | to_json }}, ident) {
+  abort
+}
+{% endif %}
+
+# Without the haproxy preset: HAProxy additionally writes runtime messages (server UP/DOWN, reload ...)
+# to stderr. The same messages arrive via syslog (haproxy preset or
+# _TRANSPORT=syslog) - the stderr copy would be a duplicate. Configuration errors
+# at startup ([ALERT]) only exist on stderr -> kept.
+if ident == "haproxy" && transport == "stdout" && match(msg, r'(?:Server \S+ is (?:UP|DOWN)|has no server available|Proxy \S+ (?:started|stopped)|Exiting Master|Loading success|Stopping (?:frontend|backend|proxy)|Pausing|Resuming)') {
+  abort
+}
+# Ansible logs every module call with all parameters
+# ("ansible-<module> Invoked with ..."), dozens per host on every run.
+# Who changed what is in the sudo/ssh log and in the repo's git history.
+{% if vector_journald_drop_ansible | bool %}
+if starts_with(ident, "ansible-") || (ident == "python3" && match(msg, r'^ansible-\S+ Invoked with ')) {
+  abort
+}
+{% endif %}
+
+# The journal provides dozens of fields (_PID, _BOOT_ID, _CAP_EFFECTIVE, ...).
+# Nobody needs most of them, and GELF handles fields with a leading "_"
+# poorly. So: rebuild the event from scratch with only what is needed.
+. = { "message": .message, "timestamp": .timestamp }
+
+.service = ident
+.unit    = unit
+.level   = lvl        # "level" is a standard GELF field (0-7)
+
+# Logins and privilege escalation -> "audit", ends up in the security stream.
+if includes({{ vector_journald_audit_identifiers | to_json }}, ident) {
+  .log_type = "audit"
+} else {
+  .log_type = "system"
+}
+
+# Where does the event come from? Helps with debugging and stream rules.
+.preset = "journald"
