@@ -76,15 +76,7 @@ Molecule looks for its scenarios in the current directory, so it runs inside the
 (cd roles/<role-name> && molecule verify)                    # run only the checks
 ```
 
-### Using the working copy
-
-Ansible finds `betuxy.toolbox` only below a directory named `ansible_collections`. To run playbooks against the working copy, link it into one:
-
-```bash
-mkdir -p ~/dev/ansible_collections/betuxy
-ln -s "$PWD" ~/dev/ansible_collections/betuxy/toolbox
-export ANSIBLE_COLLECTIONS_PATH=~/dev
-```
+Molecule pitfalls:
 
 - Molecule installs a copy of the collection into `~/.ansible/collections`. Other playbooks may pick up that copy, which gets outdated.
 - Parallel Molecule runs overwrite each other's copy and fail. Give each run its own `ANSIBLE_HOME`.
