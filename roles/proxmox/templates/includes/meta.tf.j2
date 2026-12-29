@@ -1,0 +1,21 @@
+{# OpenTofu's own arguments, available for every entry.
+   Expects: meta (the entry), auto_depends (addresses the template adds itself) #}
+{% if meta.depends_on is defined or auto_depends %}
+
+  depends_on = [
+{% for address in auto_depends + meta.depends_on | d([]) %}
+    {{ address }},
+{% endfor %}
+  ]
+{% endif %}
+{% if meta.lifecycle is defined %}
+
+  lifecycle {
+{% for key in ['prevent_destroy', 'create_before_destroy'] if key in meta.lifecycle %}
+    {{ key }} = {{ meta.lifecycle[key] | to_json }}
+{% endfor %}
+{% for key in ['ignore_changes', 'replace_triggered_by'] if key in meta.lifecycle %}
+    {{ key }} = [{{ meta.lifecycle[key] | join(', ') }}]
+{% endfor %}
+  }
+{% endif %}

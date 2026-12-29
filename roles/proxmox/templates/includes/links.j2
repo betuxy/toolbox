@@ -1,0 +1,67 @@
+{# Turns names used in YAML into references to the resource that manages them, so
+   OpenTofu knows the order. Names the role does not manage are written unchanged. #}
+{% macro label(name) -%}
+{{ name | string | regex_replace('[^A-Za-z0-9_-]', '_') | regex_replace('^([0-9-])', '_\\1') }}
+{%- endmacro %}
+
+{% macro find(name, entries, type, attribute) -%}
+{%- set found = entries | selectattr('name', 'eq', name) | list -%}
+{%- if found -%}{{ type }}.{{ label(found[0].tf_name | d(name)) }}.{{ attribute }}
+{%- else -%}{{ name | to_json }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro pool(name) -%}{{ find(name, proxmox_pools, 'proxmox_virtual_environment_pool', 'pool_id') }}{%- endmacro %}
+{% macro role(name) -%}{{ find(name, proxmox_access.roles | d([]), 'proxmox_virtual_environment_role', 'role_id') }}{%- endmacro %}
+{% macro group(name) -%}{{ find(name, proxmox_access.groups | d([]), 'proxmox_virtual_environment_group', 'group_id') }}{%- endmacro %}
+{% macro user(name) -%}{{ find(name, proxmox_access.users | d([]), 'proxmox_virtual_environment_user', 'user_id') }}{%- endmacro %}
+{% macro acme_account(name) -%}{{ find(name, proxmox_cluster.acme_accounts | d([]), 'proxmox_acme_account', 'name') }}{%- endmacro %}
+{% macro acme_plugin(name) -%}{{ find(name, proxmox_cluster.acme_dns_plugins | d([]), 'proxmox_acme_dns_plugin', 'plugin') }}{%- endmacro %}
+{% macro ha_group(name) -%}{{ find(name, (proxmox_cluster.ha | d({})).groups | d([]), 'proxmox_hagroup', 'group') }}{%- endmacro %}
+{% macro security_group(name) -%}{{ find(name, (proxmox_cluster.firewall | d({})).security_groups | d([]), 'proxmox_cluster_firewall_security_group', 'name') }}{%- endmacro %}
+{% macro mapping(kind, name) -%}{{ find(name, (proxmox_cluster.hardware_mappings | d({}))[kind] | d([]), 'proxmox_hardware_mapping_' ~ kind, 'name') }}{%- endmacro %}
+{% macro sdn_controller(name) -%}{{ find(name, proxmox_sdn.controllers | d([]) | selectattr('type', 'eq', 'evpn'), 'proxmox_sdn_controller_evpn', 'id') }}{%- endmacro %}
+
+{# "<user>@<realm>!<token>" #}
+{% macro token(name) -%}
+{%- set owner = proxmox_access.users | d([]) | selectattr('name', 'eq', name.split('!')[0]) | list -%}
+{%- if owner and name.split('!')[1] in owner[0].tokens | d([]) | map(attribute='name') -%}
+proxmox_user_token.{{ label(name) }}.id
+{%- else -%}{{ name | to_json }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro storage(name) -%}
+{%- set found = proxmox_storages | selectattr('name', 'eq', name) | list -%}
+{{ find(name, found, 'proxmox_storage_' ~ (found | map(attribute='type') | first | d('')), 'id') }}
+{%- endmacro %}
+
+{# downloads, OCI images and uploads share one namespace #}
+{% macro file(name) -%}
+{%- if name in proxmox_files.downloads | d([]) | map(attribute='name') -%}{{ find(name, proxmox_files.downloads, 'proxmox_download_file', 'id') }}
+{%- elif name in proxmox_files.oci_images | d([]) | map(attribute='name') -%}{{ find(name, proxmox_files.oci_images, 'proxmox_oci_image', 'id') }}
+{%- else -%}{{ find(name, proxmox_files.uploads | d([]), 'proxmox_virtual_environment_file', 'id') }}
+{%- endif -%}
+{%- endmacro %}
+
+{# name or ID of a VM or container #}
+{% macro guest(name) -%}
+{%- if name in proxmox_containers | map(attribute='name') -%}{{ find(name, proxmox_containers, 'proxmox_virtual_environment_container', 'vm_id') }}
+{%- else -%}{{ find(name, proxmox_vms, 'proxmox_virtual_environment_vm', 'vm_id') }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro ha_resource(name) -%}
+{%- if name in proxmox_vms | map(attribute='name') -%}{{ find(name, proxmox_vms, 'proxmox_haresource', 'resource_id') | replace('proxmox_haresource.', 'proxmox_haresource.vm_') }}
+{%- elif name in proxmox_containers | map(attribute='name') -%}{{ find(name, proxmox_containers, 'proxmox_haresource', 'resource_id') | replace('proxmox_haresource.', 'proxmox_haresource.ct_') }}
+{%- else -%}{{ name | to_json }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro bridge(name, node) -%}
+{%- set network = ((proxmox_nodes | selectattr('name', 'eq', node) | list | first | d({})).network | d({})) -%}
+{%- if name in network.bridges | d([]) | map(attribute='name') -%}proxmox_network_linux_bridge.{{ label(node ~ '_' ~ name) }}.name
+{%- elif name in network.ovs_bridges | d([]) | map(attribute='name') -%}proxmox_network_ovs_bridge.{{ label(node ~ '_' ~ name) }}.name
+{%- else -%}{{ name | to_json }}
+{%- endif -%}
+{%- endmacro %}

@@ -1,0 +1,29 @@
+---
+- name: 00-checks | Assert required variables
+  ansible.builtin.assert:
+    that:
+      - proxmox_endpoint is match('^https?://')
+      - "'/api2' not in proxmox_endpoint"
+      - proxmox_api_token_id is match('^[^@!=]+@[^@!=]+![^@!=]+$')
+    fail_msg: >-
+      Set proxmox_endpoint (e.g. https://pve.example.com:8006/, without /api2/json)
+      and proxmox_api_token_id (<user>@<realm>!<token>, without the secret).
+    quiet: true
+
+- name: 00-checks | Assert presets used by VMs exist
+  ansible.builtin.assert:
+    that: item.preset in proxmox_vm_presets | map(attribute='name')
+    fail_msg: "VM {{ item.name }}: preset '{{ item.preset }}' is not defined in proxmox_vm_presets."
+    quiet: true
+  loop: "{{ proxmox_vms | selectattr('preset', 'defined') }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: 00-checks | Assert presets used by containers exist
+  ansible.builtin.assert:
+    that: item.preset in proxmox_container_presets | map(attribute='name')
+    fail_msg: "Container {{ item.name }}: preset '{{ item.preset }}' is not defined in proxmox_container_presets."
+    quiet: true
+  loop: "{{ proxmox_containers | selectattr('preset', 'defined') }}"
+  loop_control:
+    label: "{{ item.name }}"

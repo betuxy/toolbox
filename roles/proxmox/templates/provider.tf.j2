@@ -1,0 +1,25 @@
+{{ _proxmox_managed_header }}
+
+provider "proxmox" {
+  endpoint  = {{ proxmox_endpoint | to_json }}
+  api_token = "{{ proxmox_api_token_id }}=${var.proxmox_token_secret}"
+  insecure  = {{ proxmox_insecure | to_json }}
+{% if proxmox_ssh %}
+
+  ssh {
+    username = {{ proxmox_ssh.username | d('root') | to_json }}
+    agent    = {{ proxmox_ssh.agent | d(true) | to_json }}
+{% if proxmox_ssh.root_ticket is defined %}
+    root_ticket = {{ proxmox_ssh.root_ticket | to_json }}
+{% endif %}
+{% for node in proxmox_ssh.nodes | d([]) %}
+
+    node {
+      name    = {{ node.name | to_json }}
+      address = {{ node.address | to_json }}
+      port    = {{ node.port | d(22) | to_json }}
+    }
+{% endfor %}
+  }
+{% endif %}
+}

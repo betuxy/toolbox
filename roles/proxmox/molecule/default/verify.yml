@@ -1,0 +1,56 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    _verify_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/rendered/"
+    _verify_tofu: "{{ lookup('ansible.builtin.pipe', 'command -v tofu || true') }}"
+  tasks:
+    - name: Find rendered files
+      ansible.builtin.find:
+        paths: /opt/terraform
+        patterns: "*.tf"
+      register: _proxmox_verify_files
+
+    - name: Fetch rendered files
+      ansible.builtin.fetch:
+        src: "{{ item.path }}"
+        dest: "{{ _verify_dir }}"
+        flat: true
+      loop: "{{ _proxmox_verify_files.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Assert defaults, presets, references and firewall
+      ansible.builtin.assert:
+        that:
+          - _verify_vms is search('cores   = 4')
+          - _verify_vms is search('type    = "host"')
+          - _verify_vms is search('dport = 22')
+          - _verify_vms is search('pool_id = proxmox_virtual_environment_pool.prod.pool_id')
+          - _verify_vms is search('import_from = proxmox_download_file.debian13.id')
+          - _verify_vms is search('role_id = proxmox_virtual_environment_role.Ops.role_id')
+          - _verify_vms is search('proxmox_sdn_applier.apply,')
+          - _verify_vms is search('firewall_ipset. .vm_grafana_admins')
+          - _verify_vms is search('firewall_alias.vm_grafana_lan,')
+          - _verify_vms is search('proxmox_haresource. .vm_grafana')
+          - _verify_vms is search('proxmox_acl. .vm_grafana_Ops_ops_pve')
+          - _verify_preset is search('cores   = 1')
+          - _verify_preset is search('dedicated = 1024')
+          - _verify_preset is search('vm_id = 9000')
+          - "'\"proxmox_virtual_environment_user\" \"ops_pve\"' in _verify_access"
+      vars:
+        _verify_vms: "{{ lookup('ansible.builtin.file', _verify_dir ~ 'proxmox_vms.tf') }}"
+        _verify_preset: "{{ _verify_vms.split('resource ') | select('search', 'from-preset') | first }}"
+        _verify_access: "{{ lookup('ansible.builtin.file', _verify_dir ~ 'proxmox_access.tf') }}"
+
+    - name: Check validity with OpenTofu
+      ansible.builtin.command:
+        cmd: "{{ item }}"
+        chdir: "{{ _verify_dir }}"
+      loop:
+        - tofu init -input=false
+        - tofu validate
+      delegate_to: localhost
+      changed_when: false
+      when: _verify_tofu | length > 0

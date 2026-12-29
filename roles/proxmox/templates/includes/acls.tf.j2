@@ -1,0 +1,22 @@
+{# Permissions. Expects: acls, acl_label, and what the entries have in common:
+   acl_path (HCL) or none, acl_subject (HCL line) or none #}
+{% import 'includes/links.j2' as link with context %}
+{% for acl in acls %}
+
+resource "proxmox_acl" "{{ link.label([acl_label, acl.path | d(''), acl.role, acl.user | d(''), acl.group | d(''), acl.token | d('')] | select | join('_')) }}" {
+  path    = {{ acl_path if acl_path else acl.path | to_json }}
+  role_id = {{ link.role(acl.role) }}
+{% if acl_subject %}
+  {{ acl_subject }}
+{% elif acl.user is defined %}
+  user_id = {{ link.user(acl.user) }}
+{% elif acl.group is defined %}
+  group_id = {{ link.group(acl.group) }}
+{% elif acl.token is defined %}
+  token_id = {{ link.token(acl.token) }}
+{% endif %}
+{% if acl.propagate is defined %}
+  propagate = {{ acl.propagate | to_json }}
+{% endif %}
+}
+{% endfor %}

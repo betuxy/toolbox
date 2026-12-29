@@ -1,0 +1,147 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    proxmox_delegate_to: "{{ inventory_hostname }}"
+    proxmox_terraform_dir: /opt/terraform
+    proxmox_endpoint: https://pve.example.com:8006/
+    proxmox_api_token_id: ci@pve!molecule
+    proxmox_ssh:
+      nodes:
+        - name: pve
+          address: 192.0.2.10
+    proxmox_tofu_variables:
+      - name: ct_password
+        description: Root password of the "test" container
+    proxmox_cluster:
+      options:
+        tag_style:
+          color_map:
+            prod:
+              background: ff0000
+      firewall:
+        enabled: true
+        aliases:
+          - name: office
+            cidr: 192.0.2.0/24
+        security_groups:
+          - name: web
+            rules:
+              in:
+                - proto: tcp
+                  dport: [80, 443]
+        rules:
+          in:
+            - macro: SSH
+              source: dc/office
+    proxmox_access:
+      roles:
+        - name: Ops
+          privileges: [VM.Audit]
+      users:
+        - name: ops@pve
+          tokens:
+            - name: ci
+              acls:
+                - path: /
+                  role: Ops
+    proxmox_pools:
+      - name: prod
+        comment: Production
+        storages: [nas]
+    proxmox_nodes:
+      - name: pve
+        dns:
+          domain: example.com
+          servers: [192.0.2.1]
+        network:
+          apply_together: true
+          bridges:
+            - name: vmbr1
+              address: 10.0.0.1/24
+    proxmox_sdn:
+      zones:
+        - name: lab
+          vnets:
+            - name: vnet0
+              subnets:
+                - cidr: 10.1.0.0/24
+    proxmox_storages:
+      - name: nas
+        type: nfs
+        server: 192.0.2.5
+        export: /srv
+    proxmox_files:
+      downloads:
+        - name: debian13
+          datastore: nas
+          url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+      uploads:
+        - name: cloud_config
+          file_name: cloud-config.yaml
+          data: |
+            #cloud-config
+            runcmd:
+              - echo "C:\path $${HOME}"
+    proxmox_vm_presets:
+      - name: small
+        clone: 9000
+        cpu_cores: 1
+        disks:
+          - size: 10
+    proxmox_vms:
+      - name: grafana
+        cpu_cores: 4
+        memory: 4096
+        pool: prod
+        disks:
+          - size: 32
+            import_from: debian13
+        firewall:
+          input_policy: DROP
+          output_policy: DROP
+          aliases:
+            - name: lan
+              cidr: 192.0.2.0/24
+          ipsets:
+            - name: admins
+              cidrs:
+                - 192.0.2.5
+                - name: 192.0.2.6
+                  comment: laptop
+          rules:
+            in:
+              - proto: tcp
+                action: ACCEPT
+                dport: 22
+                source: 192.0.2.0/24
+                comment: SSH from LAN
+        ha:
+          max_restart: 2
+        acls:
+          - role: Ops
+            user: ops@pve
+        init:
+          dns_servers: ["1.1.1.1", "9.9.9.9"]
+          ip_config:
+            ipv4_addr: 192.0.2.8/24
+            ipv4_gw: 192.0.2.1
+          user:
+            name: admin
+            keys: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample admin
+      - name: from-preset
+        preset: small
+        memory: 1024
+        lifecycle:
+          ignore_changes: [node_name]
+    proxmox_containers:
+      - name: dns01
+        init:
+          ip_config:
+            ipv4_addr: dhcp
+          root:
+            password: "${var.ct_password}"
+        depends_on: [proxmox_virtual_environment_vm.grafana]
+  roles:
+    - role: betuxy.toolbox.proxmox

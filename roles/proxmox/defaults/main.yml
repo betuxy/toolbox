@@ -1,0 +1,96 @@
+---
+# Directory the OpenTofu files are written to (default: next to the calling playbook)
+proxmox_terraform_dir: "{{ playbook_dir }}/terraform"
+# Host that receives the files; the Proxmox machine itself is never contacted
+proxmox_delegate_to: localhost
+proxmox_directory_mode: "0750"
+proxmox_file_mode: "0640"
+
+# Version constraints written to versions.tf
+proxmox_tofu_version: ">= 1.6.0"
+proxmox_provider_version: "~> 0.127.0"
+
+# Provider connection. The token secret is never written to disk, see README.
+proxmox_endpoint: ""
+proxmox_api_token_id: ""
+proxmox_insecure: false
+# Only needed for snippets and container idmaps: username, agent, root_ticket, nodes
+proxmox_ssh: {}
+
+# Additional OpenTofu input variables, e.g. for secrets
+proxmox_tofu_variables: []
+
+# Node used by every resource that does not set its own node
+proxmox_node_name: pve
+# Storage for downloads, uploads and cloud-init seeds
+proxmox_file_datastore: local
+
+# Defaults for proxmox_vms
+proxmox_vm_node: "{{ proxmox_node_name }}"
+proxmox_vm_datastore: local-lvm
+proxmox_vm_cpu_cores: 2
+proxmox_vm_cpu_sockets: 1
+proxmox_vm_cpu_type: host
+proxmox_vm_memory: 2048
+proxmox_vm_machine: q35
+proxmox_vm_bios: seabios
+proxmox_vm_os_type: l26
+proxmox_vm_scsi_hardware: virtio-scsi-single
+proxmox_vm_disk_discard: "on"
+proxmox_vm_disk_ssd: true
+proxmox_vm_disk_iothread: true
+proxmox_vm_networks:
+  - bridge: vmbr0
+# Serial console, expected by Debian and Ubuntu cloud images
+proxmox_vm_serial: true
+# Only enable if the guest agent is installed, otherwise OpenTofu waits for it
+proxmox_vm_agent: false
+proxmox_vm_on_boot: true
+proxmox_vm_stop_on_destroy: true
+
+# Defaults for proxmox_containers
+proxmox_container_node: "{{ proxmox_node_name }}"
+proxmox_container_datastore: local-lvm
+proxmox_container_disk_size: 8
+proxmox_container_cpu_cores: 1
+proxmox_container_memory: 512
+proxmox_container_swap: 0
+proxmox_container_os_type: debian
+proxmox_container_image: local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst
+proxmox_container_unprivileged: true
+proxmox_container_features:
+  nesting: true
+proxmox_container_networks:
+  - bridge: vmbr0
+proxmox_container_on_boot: true
+
+# Defaults for the `firewall` key of VMs and containers
+proxmox_guest_firewall_input_policy: DROP
+proxmox_guest_firewall_output_policy: ACCEPT
+
+# Reusable settings for guests, selected with `preset: <name>`
+proxmox_vm_presets: []
+proxmox_container_presets: []
+
+# Resources, each rendered by templates/<variable>.tf.j2
+
+# Datacenter: options, firewall, acme_accounts, acme_dns_plugins, metrics_servers,
+# backup_jobs, cpu_models, hardware_mappings, ha
+proxmox_cluster: {}
+# Permissions: roles, groups, users, acls, realms
+proxmox_access: {}
+proxmox_pools: []
+# Per node: description, dns, hosts, time_zone, certificate, acme, repositories,
+# zfs_pools, firewall, network
+proxmox_nodes: []
+# apply, zones (with vnets and subnets), controllers, fabrics
+proxmox_sdn: {}
+proxmox_storages: []
+# pools, filesystems, mds
+proxmox_ceph: {}
+# downloads, oci_images, uploads
+proxmox_files: {}
+proxmox_vms: []
+proxmox_containers: []
+# Experimental resource of the provider; prefer `clone` in proxmox_vms
+proxmox_cloned_vms: []

@@ -1,0 +1,84 @@
+{# Aliases, IP sets and rules of the datacenter, a node, a VM or a container.
+   Expects: firewall, firewall_label, firewall_scope (HCL lines) #}
+{% import 'includes/links.j2' as link with context %}
+{% set datacenter = proxmox_cluster.firewall | d({}) %}
+{% set rules = firewall.rules | d({}) %}
+{% for alias in firewall.aliases | d([]) %}
+
+resource "proxmox_virtual_environment_firewall_alias" "{{ link.label(firewall_label ~ '_' ~ alias.name) }}" {
+{% for line in firewall_scope %}
+  {{ line }}
+{% endfor %}
+  name = {{ alias.name | to_json }}
+  cidr = {{ alias.cidr | to_json }}
+{% if alias.comment is defined %}
+  comment = {{ alias.comment | to_json }}
+{% endif %}
+}
+{% endfor %}
+{% for ipset in firewall.ipsets | d([]) %}
+
+resource "proxmox_virtual_environment_firewall_ipset" "{{ link.label(firewall_label ~ '_' ~ ipset.name) }}" {
+{% for line in firewall_scope %}
+  {{ line }}
+{% endfor %}
+  name = {{ ipset.name | to_json }}
+{% if ipset.comment is defined %}
+  comment = {{ ipset.comment | to_json }}
+{% endif %}
+{% for cidr in ipset.cidrs %}
+
+  cidr {
+    name = {{ (cidr.name if cidr is mapping else cidr) | to_json }}
+{% for key in ['comment', 'nomatch'] if cidr is mapping and key in cidr %}
+    {{ key }} = {{ cidr[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+}
+{% endfor %}
+{% if firewall.rules is defined or (firewall.security_groups is defined and firewall_label != 'cluster') %}
+
+resource "proxmox_virtual_environment_firewall_rules" "{{ firewall_label }}" {
+{% for line in firewall_scope %}
+  {{ line }}
+{% endfor %}
+{# at datacenter level, security_groups defines the groups instead of using them #}
+{% for group in (firewall.security_groups | d([]) if firewall_label != 'cluster' else []) %}
+
+  rule {
+    security_group = {{ link.security_group(group.name if group is mapping else group) }}
+{% for key in ['iface', 'comment', 'enabled'] if group is mapping and key in group %}
+    {{ key }} = {{ group[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% for direction in ['in', 'out', 'forward'] %}
+{% for rule in rules[direction] | d([]) %}
+
+  rule {
+{% if rule.security_group is defined %}
+    security_group = {{ link.security_group(rule.security_group) }}
+{% else %}
+    type   = "{{ direction }}"
+    action = {{ rule.action | d('ACCEPT') | to_json }}
+{% endif %}
+{% for key in ['macro', 'proto', 'source', 'sport', 'dest', 'dport', 'iface', 'log', 'comment', 'enabled'] if key in rule %}
+    {{ key }} = {{ rule[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% endfor %}
+{# rules may refer to aliases and IP sets of their own scope and of the datacenter #}
+{% set meta = {} %}
+{% set auto_depends = [] %}
+{% for scope_label, scope in {'cluster': datacenter, firewall_label: firewall}.items() %}
+{% for kind, plural in {'alias': 'aliases', 'ipset': 'ipsets'}.items() %}
+{% for object in scope[plural] | d([]) %}
+{% set _ = auto_depends.append('proxmox_virtual_environment_firewall_' ~ kind ~ '.' ~ link.label(scope_label ~ '_' ~ object.name)) %}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endif %}

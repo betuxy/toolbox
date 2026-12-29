@@ -1,0 +1,40 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{# keys per storage type; name, type, content, nodes, disable and backups work for all #}
+{% set storage_keys = {
+     'directory': ['path', 'preallocation', 'create_base_path', 'create_subdirs'],
+     'lvm': ['volume_group', 'wipe_removed_volumes'],
+     'lvmthin': ['volume_group', 'thin_pool'],
+     'zfspool': ['zfs_pool', 'thin_provision', 'blocksize'],
+     'nfs': ['server', 'export', 'options', 'preallocation', 'snapshot_as_volume_chain', 'create_base_path', 'create_subdirs'],
+     'cifs': ['server', 'share', 'username', 'password', 'domain', 'subdirectory', 'options', 'preallocation',
+              'snapshot_as_volume_chain', 'create_base_path', 'create_subdirs'],
+     'pbs': ['server', 'datastore', 'username', 'password', 'namespace', 'fingerprint', 'encryption_key',
+             'generate_encryption_key'],
+     'cephfs': ['fs_name', 'subdir', 'fuse', 'options', 'create_base_path', 'create_subdirs'],
+     'rbd': ['pool', 'data_pool', 'namespace', 'krbd'],
+   } %}
+{% for storage in proxmox_storages %}
+
+resource "proxmox_storage_{{ storage.type }}" "{{ link.label(storage.tf_name | d(storage.name)) }}" {
+  id = {{ storage.name | to_json }}
+{# the provider marks directories as shared by default, which is wrong for local ones #}
+{% if storage.type in ['directory', 'lvm'] %}
+  shared = {{ storage.shared | d(false) | to_json }}
+{% endif %}
+{% for key in ['content', 'nodes', 'disable'] + storage_keys[storage.type] if key in storage %}
+  {{ key }} = {{ storage[key] | to_json }}
+{% endfor %}
+{% if storage.backups is defined %}
+
+  backups {
+{% for key in ['keep_all', 'keep_last', 'keep_hourly', 'keep_daily', 'keep_weekly', 'keep_monthly', 'keep_yearly',
+               'max_protected_backups'] if key in storage.backups %}
+    {{ key }} = {{ storage.backups[key] | to_json }}
+{% endfor %}
+  }
+{% endif %}
+{% set meta, auto_depends = storage, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}

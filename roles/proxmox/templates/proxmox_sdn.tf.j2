@@ -1,0 +1,125 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{# SDN changes only take effect once applied. "finalizer" is destroyed last and applies
+   deletions, "apply" runs after every other change. #}
+{% set apply = proxmox_sdn.apply | d(true) %}
+{% set first = ['proxmox_sdn_applier.finalizer'] if apply else [] %}
+{% set objects = [] %}
+{% if apply %}
+
+resource "proxmox_sdn_applier" "finalizer" {
+  on_create = false
+}
+{% endif %}
+{% for fabric in proxmox_sdn.fabrics | d([]) %}
+{% set label = link.label(fabric.tf_name | d(fabric.name)) %}
+{% set type = 'proxmox_sdn_fabric_' ~ fabric.type %}
+{% set _ = objects.append(type ~ '.' ~ label) %}
+
+resource "{{ type }}" "{{ label }}" {
+  id = {{ fabric.name | to_json }}
+{% for key in {'openfabric': ['ip_prefix', 'ip6_prefix', 'hello_interval', 'csnp_interval'], 'ospf': ['ip_prefix', 'area']}[fabric.type] if key in fabric %}
+  {{ key }} = {{ fabric[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = fabric, first %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% for node in fabric.nodes | d([]) %}
+{% set node_type = 'proxmox_sdn_fabric_node_' ~ fabric.type %}
+{% set node_label = link.label(label ~ '_' ~ node.name) %}
+{% set _ = objects.append(node_type ~ '.' ~ node_label) %}
+
+resource "{{ node_type }}" "{{ node_label }}" {
+  fabric_id       = {{ type }}.{{ label }}.id
+  node_id         = {{ node.name | to_json }}
+  interface_names = {{ node.interfaces | to_json }}
+{% for key in ['ip', 'ip6'] if key in node %}
+  {{ key }} = {{ node[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = node, first %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% endfor %}
+{% for controller in proxmox_sdn.controllers | d([]) %}
+{% set label = link.label(controller.tf_name | d(controller.name)) %}
+{% set type = 'proxmox_sdn_controller_' ~ controller.type %}
+{% set _ = objects.append(type ~ '.' ~ label) %}
+
+resource "{{ type }}" "{{ label }}" {
+  id  = {{ controller.name | to_json }}
+  asn = {{ controller.asn | to_json }}
+{% if controller.type == 'bgp' %}
+  node_name = {{ controller.node | d(proxmox_node_name) | to_json }}
+{% endif %}
+{% for key in ['peers', 'fabric', 'loopback', 'ebgp', 'ebgp_multihop', 'bgp_multipath_as_path_relax'] if key in controller %}
+  {{ key }} = {{ controller[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = controller, first %}
+{% if controller.fabric is defined %}
+{% set auto_depends = first + objects | select('match', 'proxmox_sdn_fabric_') | list %}
+{% endif %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% set zone_keys = {
+     'simple': ['dhcp'],
+     'vlan': ['bridge'],
+     'qinq': ['bridge', 'service_vlan', 'service_vlan_protocol'],
+     'vxlan': ['peers'],
+     'evpn': ['vrf_vxlan', 'exit_nodes', 'primary_exit_node', 'exit_nodes_local_routing', 'advertise_subnets',
+              'disable_arp_nd_suppression', 'rt_import'],
+   } %}
+{% for zone in proxmox_sdn.zones | d([]) %}
+{% set label = link.label(zone.tf_name | d(zone.name)) %}
+{% set type = 'proxmox_sdn_zone_' ~ zone.type | d('simple') %}
+{% set _ = objects.append(type ~ '.' ~ label) %}
+
+resource "{{ type }}" "{{ label }}" {
+  id = {{ zone.name | to_json }}
+{% if zone.controller is defined %}
+  controller = {{ link.sdn_controller(zone.controller) }}
+{% endif %}
+{% for key in ['nodes', 'mtu', 'ipam', 'dns', 'dns_zone', 'reverse_dns'] + zone_keys[zone.type | d('simple')] if key in zone %}
+  {{ key }} = {{ zone[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = zone, first %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% for vnet in zone.vnets | d([]) %}
+{% set vnet_label = link.label(vnet.tf_name | d(vnet.name)) %}
+{% set _ = objects.append('proxmox_sdn_vnet.' ~ vnet_label) %}
+
+resource "proxmox_sdn_vnet" "{{ vnet_label }}" {
+  id   = {{ vnet.name | to_json }}
+  zone = {{ type }}.{{ label }}.id
+{% for key in ['alias', 'tag', 'vlan_aware', 'isolate_ports'] if key in vnet %}
+  {{ key }} = {{ vnet[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = vnet, first %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% for subnet in vnet.subnets | d([]) %}
+{% set subnet_label = link.label(vnet_label ~ '_' ~ subnet.cidr) %}
+{% set _ = objects.append('proxmox_sdn_subnet.' ~ subnet_label) %}
+
+resource "proxmox_sdn_subnet" "{{ subnet_label }}" {
+  vnet = proxmox_sdn_vnet.{{ vnet_label }}.id
+  cidr = {{ subnet.cidr | to_json }}
+{% for key in ['gateway', 'snat', 'dhcp_range', 'dhcp_dns_server', 'dns_zone_prefix'] if key in subnet %}
+  {{ key }} = {{ subnet[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = subnet, first %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{% if apply %}
+
+resource "proxmox_sdn_applier" "apply" {
+  on_destroy = false
+{% set meta, auto_depends = {'lifecycle': {'replace_triggered_by': objects}}, objects %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endif %}

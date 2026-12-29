@@ -1,0 +1,203 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% set options = proxmox_cluster.options | d({}) %}
+{% if options %}
+
+resource "proxmox_cluster_options" "cluster" {
+{# Proxmox always stores the description with a trailing newline #}
+{% if options.description is defined %}
+  description = {{ (options.description | trim ~ '\n') | to_json }}
+{% endif %}
+{% for key in ['keyboard', 'language', 'console', 'email_from', 'http_proxy', 'mac_prefix', 'max_workers',
+               'migration_type', 'migration_cidr', 'next_id', 'notify', 'registered_tags', 'tag_style', 'user_tag_access',
+               'bandwidth_limit_default', 'bandwidth_limit_clone', 'bandwidth_limit_migration', 'bandwidth_limit_move',
+               'bandwidth_limit_restore', 'ha_shutdown_policy', 'crs_ha', 'crs_ha_rebalance_on_start',
+               'crs_ha_auto_rebalance', 'crs_ha_auto_rebalance_method', 'crs_ha_auto_rebalance_threshold',
+               'crs_ha_auto_rebalance_margin', 'crs_ha_auto_rebalance_hold_duration'] if key in options %}
+  {{ key }} = {{ options[key] | to_json }}
+{% endfor %}
+}
+{% endif %}
+{% if proxmox_cluster.firewall is defined %}
+{% set firewall = proxmox_cluster.firewall %}
+{% if firewall.enabled is defined %}
+
+resource "proxmox_virtual_environment_cluster_firewall" "cluster" {
+{% for key in ['enabled', 'ebtables', 'input_policy', 'output_policy', 'forward_policy'] if key in firewall %}
+  {{ key }} = {{ firewall[key] | to_json }}
+{% endfor %}
+{# always written: the provider reports these values even if they are not configured #}
+{% set log_ratelimit = firewall.log_ratelimit | d({}) %}
+
+  log_ratelimit {
+    enabled = {{ log_ratelimit.enabled | d(true) | to_json }}
+    burst   = {{ log_ratelimit.burst | d(5) | to_json }}
+    rate    = {{ log_ratelimit.rate | d('1/second') | to_json }}
+  }
+{# switch the firewall on last, so the rules that keep you connected already exist #}
+{% set meta, auto_depends = {}, (['proxmox_virtual_environment_firewall_rules.cluster'] if firewall.rules is defined else []) %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endif %}
+{% for group in firewall.security_groups | d([]) %}
+
+resource "proxmox_cluster_firewall_security_group" "{{ link.label(group.tf_name | d(group.name)) }}" {
+  name = {{ group.name | to_json }}
+{% if group.comment is defined %}
+  comment = {{ group.comment | to_json }}
+{% endif %}
+{% for direction in ['in', 'out', 'forward'] %}
+{% for rule in group.rules[direction] | d([]) %}
+
+  rule {
+    type   = "{{ direction }}"
+    action = {{ rule.action | d('ACCEPT') | to_json }}
+{# this resource takes lists of strings here, unlike firewall_rules #}
+{% for key in ['source', 'sport', 'dest', 'dport'] if key in rule %}
+    {{ key }} = {{ [rule[key]] | flatten | map('string') | list | to_json }}
+{% endfor %}
+{% for key in ['macro', 'proto', 'log', 'comment', 'enabled'] if key in rule %}
+    {{ key }} = {{ rule[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% endfor %}
+{% set meta, auto_depends = group, [] %}
+{% for kind, objects in {'alias': firewall.aliases | d([]), 'ipset': firewall.ipsets | d([])}.items() %}
+{% for object in objects %}
+{% set _ = auto_depends.append('proxmox_virtual_environment_firewall_' ~ kind ~ '.' ~ link.label('cluster_' ~ object.name)) %}
+{% endfor %}
+{% endfor %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% set firewall_label = 'cluster' %}
+{% set firewall_scope = [] %}
+{% include 'includes/firewall.tf.j2' %}
+{% endif %}
+{% for account in proxmox_cluster.acme_accounts | d([]) %}
+
+resource "proxmox_acme_account" "{{ link.label(account.tf_name | d(account.name)) }}" {
+  name    = {{ account.name | to_json }}
+  contact = {{ account.contact | to_json }}
+{% for key in ['directory', 'tos', 'eab_kid', 'eab_hmac_key'] if key in account %}
+  {{ key }} = {{ account[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = account, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for plugin in proxmox_cluster.acme_dns_plugins | d([]) %}
+
+resource "proxmox_acme_dns_plugin" "{{ link.label(plugin.tf_name | d(plugin.name)) }}" {
+  plugin = {{ plugin.name | to_json }}
+  api    = {{ plugin.api | to_json }}
+{% for key in ['data', 'data_wo', 'data_wo_version', 'validation_delay', 'disable', 'digest'] if key in plugin %}
+  {{ key }} = {{ plugin[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = plugin, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for server in proxmox_cluster.metrics_servers | d([]) %}
+
+resource "proxmox_metrics_server" "{{ link.label(server.tf_name | d(server.name)) }}" {
+  name   = {{ server.name | to_json }}
+  type   = {{ server.type | to_json }}
+  server = {{ server.server | to_json }}
+  port   = {{ server.port | to_json }}
+{% for key in ['disable', 'mtu', 'timeout', 'graphite_path', 'graphite_proto', 'influx_api_path_prefix', 'influx_bucket',
+               'influx_db_proto', 'influx_max_body_size', 'influx_organization', 'influx_token', 'influx_token_wo',
+               'influx_token_wo_version', 'influx_verify', 'opentelemetry_compression', 'opentelemetry_headers',
+               'opentelemetry_max_body_size', 'opentelemetry_path', 'opentelemetry_proto',
+               'opentelemetry_resource_attributes', 'opentelemetry_timeout', 'opentelemetry_verify_ssl'] if key in server %}
+  {{ key }} = {{ server[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = server, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for job in proxmox_cluster.backup_jobs | d([]) %}
+
+resource "proxmox_backup_job" "{{ link.label(job.tf_name | d(job.name)) }}" {
+  id       = {{ job.name | to_json }}
+  schedule = {{ job.schedule | to_json }}
+  storage  = {{ link.storage(job.storage) }}
+{% if job.pool is defined %}
+  pool = {{ link.pool(job.pool) }}
+{% endif %}
+{% for key, name in {'guests': 'vmid', 'exclude': 'exclude'}.items() if key in job %}
+  {{ name }} = [{% for guest in job[key] %}{{ link.guest(guest) }}{{ ', ' if not loop.last }}{% endfor %}]
+{% endfor %}
+{% for key in ['all', 'node', 'enabled', 'mode', 'compress', 'prune_backups', 'maxfiles', 'remove', 'protected',
+               'repeat_missed', 'comment', 'notes_template', 'notification_mode', 'mailnotification', 'mailto',
+               'exclude_path', 'stdexcludes', 'bwlimit', 'ionice', 'lockwait', 'stopwait', 'pigz', 'zstd', 'fleecing',
+               'performance', 'pbs_change_detection_mode', 'script', 'starttime', 'tmpdir'] if key in job %}
+  {{ key }} = {{ job[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = job, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for cpu in proxmox_cluster.cpu_models | d([]) %}
+
+resource "proxmox_custom_cpu_model" "{{ link.label(cpu.tf_name | d(cpu.name)) }}" {
+  id             = {{ cpu.name | to_json }}
+  reported_model = {{ cpu.reported_model | to_json }}
+{% for key in ['flags', 'hidden', 'hv_vendor_id', 'level', 'phys_bits', 'guest_phys_bits'] if key in cpu %}
+  {{ key }} = {{ cpu[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = cpu, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% set hardware_mappings = proxmox_cluster.hardware_mappings | d({}) %}
+{% for kind in ['dir', 'pci', 'usb'] %}
+{% for mapping in hardware_mappings[kind] | d([]) %}
+
+resource "proxmox_hardware_mapping_{{ kind }}" "{{ link.label(mapping.tf_name | d(mapping.name)) }}" {
+  name = {{ mapping.name | to_json }}
+{% for key in ['comment', 'mediated_devices'] if key in mapping %}
+  {{ key }} = {{ mapping[key] | to_json }}
+{% endfor %}
+  map = [
+{% for device in mapping.map %}
+    {
+      node = {{ device.node | d(proxmox_node_name) | to_json }}
+{% for key in ['path', 'id', 'subsystem_id', 'iommu_group', 'comment'] if key in device %}
+      {{ key }} = {{ device[key] | to_json }}
+{% endfor %}
+    },
+{% endfor %}
+  ]
+{% set meta, auto_depends = mapping, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% endfor %}
+{% set ha = proxmox_cluster.ha | d({}) %}
+{% for group in ha.groups | d([]) %}
+
+resource "proxmox_hagroup" "{{ link.label(group.tf_name | d(group.name)) }}" {
+  group = {{ group.name | to_json }}
+  nodes = {{ group.nodes | to_json }}
+{% for key in ['restricted', 'no_failback', 'comment'] if key in group %}
+  {{ key }} = {{ group[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = group, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for rule in ha.rules | d([]) %}
+
+resource "proxmox_harule" "{{ link.label(rule.tf_name | d(rule.name)) }}" {
+  rule      = {{ rule.name | to_json }}
+  type      = {{ rule.type | to_json }}
+  resources = [{% for guest in rule.guests %}{{ link.ha_resource(guest) }}{{ ', ' if not loop.last }}{% endfor %}]
+{% for key in ['nodes', 'affinity', 'strict', 'disable', 'comment'] if key in rule %}
+  {{ key }} = {{ rule[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = rule, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}

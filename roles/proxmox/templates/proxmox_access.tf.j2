@@ -1,0 +1,99 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for role in proxmox_access.roles | d([]) %}
+
+resource "proxmox_virtual_environment_role" "{{ link.label(role.tf_name | d(role.name)) }}" {
+  role_id    = {{ role.name | to_json }}
+  privileges = {{ role.privileges | to_json }}
+{% set meta, auto_depends = role, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for group in proxmox_access.groups | d([]) %}
+{% set label = link.label(group.tf_name | d(group.name)) %}
+
+resource "proxmox_virtual_environment_group" "{{ label }}" {
+  group_id = {{ group.name | to_json }}
+{% if group.comment is defined %}
+  comment = {{ group.comment | to_json }}
+{% endif %}
+{% set meta, auto_depends = group, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% set acls = group.acls | d([]) %}
+{% set acl_label = 'group_' ~ label %}
+{% set acl_path = none %}
+{% set acl_subject = 'group_id = proxmox_virtual_environment_group.' ~ label ~ '.group_id' %}
+{% include 'includes/acls.tf.j2' %}
+{% endfor %}
+{% for user in proxmox_access.users | d([]) %}
+{% set label = link.label(user.tf_name | d(user.name)) %}
+
+resource "proxmox_virtual_environment_user" "{{ label }}" {
+  user_id = {{ user.name | to_json }}
+{% if user.groups is defined %}
+  groups = [{% for group in user.groups %}{{ link.group(group) }}{{ ', ' if not loop.last }}{% endfor %}]
+{% endif %}
+{% for key in ['password', 'enabled', 'expiration_date', 'email', 'first_name', 'last_name', 'keys', 'comment'] if key in user %}
+  {{ key }} = {{ user[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = user, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% set acls = user.acls | d([]) %}
+{% set acl_label = 'user_' ~ label %}
+{% set acl_path = none %}
+{% set acl_subject = 'user_id = proxmox_virtual_environment_user.' ~ label ~ '.user_id' %}
+{% include 'includes/acls.tf.j2' %}
+{% for token in user.tokens | d([]) %}
+{% set token_label = link.label(user.name ~ '!' ~ token.name) %}
+
+resource "proxmox_user_token" "{{ token_label }}" {
+  user_id    = proxmox_virtual_environment_user.{{ label }}.user_id
+  token_name = {{ token.name | to_json }}
+{% for key in ['privileges_separation', 'expiration_date', 'comment'] if key in token %}
+  {{ key }} = {{ token[key] | to_json }}
+{% endfor %}
+}
+{% set acls = token.acls | d([]) %}
+{% set acl_label = 'token_' ~ token_label %}
+{% set acl_path = none %}
+{% set acl_subject = 'token_id = proxmox_user_token.' ~ token_label ~ '.id' %}
+{% include 'includes/acls.tf.j2' %}
+{% endfor %}
+{% endfor %}
+{% set acls = proxmox_access.acls | d([]) %}
+{% set acl_label = 'access' %}
+{% set acl_path = none %}
+{% set acl_subject = none %}
+{% include 'includes/acls.tf.j2' %}
+{% set realm_keys = {
+     'ldap': ['server1', 'server2', 'port', 'mode', 'verify', 'ssl_version', 'ca_path', 'cert_path', 'cert_key_path',
+              'base_dn', 'bind_dn', 'bind_password', 'user_attr', 'user_classes', 'filter', 'group_dn', 'group_filter',
+              'group_classes', 'group_name_attr', 'case_sensitive', 'sync_attributes', 'sync_defaults_options',
+              'default', 'comment'],
+     'openid': ['issuer_url', 'client_id', 'client_key', 'client_key_wo', 'client_key_wo_version', 'scopes', 'prompt',
+                'acr_values', 'audiences', 'username_claim', 'query_userinfo', 'autocreate', 'groups_claim',
+                'groups_autocreate', 'groups_overwrite', 'default', 'comment'],
+   } %}
+{% for realm in proxmox_access.realms | d([]) %}
+{% set label = link.label(realm.tf_name | d(realm.name)) %}
+
+resource "proxmox_realm_{{ realm.type }}" "{{ label }}" {
+  realm = {{ realm.name | to_json }}
+{% for key in realm_keys[realm.type] if key in realm %}
+  {{ key }} = {{ realm[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = realm, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% if realm.sync is defined %}
+
+resource "proxmox_realm_sync" "{{ label }}" {
+  realm = proxmox_realm_{{ realm.type }}.{{ label }}.realm
+{% for key in ['scope', 'enable_new', 'remove_vanished', 'dry_run'] if key in realm.sync %}
+  {{ key }} = {{ realm.sync[key] | to_json }}
+{% endfor %}
+}
+{% endif %}
+{% endfor %}

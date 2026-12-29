@@ -1,0 +1,33 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for pool in proxmox_pools %}
+{% set label = link.label(pool.tf_name | d(pool.name)) %}
+
+resource "proxmox_virtual_environment_pool" "{{ label }}" {
+  pool_id = {{ pool.name | to_json }}
+{% if pool.comment is defined %}
+  comment = {{ pool.comment | to_json }}
+{% endif %}
+{% set meta, auto_depends = pool, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% for guest in pool.guests | d([]) %}
+
+resource "proxmox_pool_membership" "{{ link.label(label ~ '_guest_' ~ guest) }}" {
+  pool_id = proxmox_virtual_environment_pool.{{ label }}.pool_id
+  vm_id   = {{ link.guest(guest) }}
+}
+{% endfor %}
+{% for storage in pool.storages | d([]) %}
+
+resource "proxmox_pool_membership" "{{ link.label(label ~ '_storage_' ~ storage) }}" {
+  pool_id    = proxmox_virtual_environment_pool.{{ label }}.pool_id
+  storage_id = {{ link.storage(storage) }}
+}
+{% endfor %}
+{% set acls = pool.acls | d([]) %}
+{% set acl_label = 'pool_' ~ label %}
+{% set acl_path = '"/pool/${proxmox_virtual_environment_pool.' ~ label ~ '.pool_id}"' %}
+{% set acl_subject = none %}
+{% include 'includes/acls.tf.j2' %}
+{% endfor %}

@@ -19,6 +19,14 @@ Start with the [logging stack guide](docs/en/graylog-stack.md).
 | [`graylog_setup`](roles/graylog_setup/README.md) | Graylog configuration as code: inputs, streams, alerts, dashboards, PKI for TLS/mTLS | runs on the controller |
 | [`vector`](roles/vector/README.md) | Log shipping with Vector: parses and masks logs, sends them to Graylog | Debian 13+ |
 
+### Virtualization
+
+Proxmox VE as code.
+
+| Role | Description | Target systems |
+|---|---|---|
+| [`proxmox`](roles/proxmox/README.md) | Renders Proxmox VE resources defined in YAML to OpenTofu files: datacenter, permissions, nodes, SDN, storage, VMs, containers | runs on the controller |
+
 ### Plugins
 
 | Plugin | Type | Description | Used by |

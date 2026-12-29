@@ -1,0 +1,39 @@
+---
+- name: 02-configure | Create OpenTofu directory
+  ansible.builtin.file:
+    path: "{{ proxmox_terraform_dir }}"
+    state: directory
+    mode: "{{ proxmox_directory_mode }}"
+
+- name: 02-configure | Template base files
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ proxmox_terraform_dir }}/{{ item if item != 'gitignore' else '.gitignore' }}"
+    mode: "{{ proxmox_file_mode }}"
+  loop:
+    - versions.tf
+    - provider.tf
+    - variables.tf
+    - gitignore
+
+- name: 02-configure | Template resource files
+  ansible.builtin.template:
+    src: "{{ item }}.tf.j2"
+    dest: "{{ proxmox_terraform_dir }}/{{ item }}.tf"
+    mode: "{{ proxmox_file_mode }}"
+  loop: "{{ _proxmox_resources }}"
+  when: lookup('ansible.builtin.vars', item) | length > 0
+
+- name: 02-configure | Find generated resource files
+  ansible.builtin.find:
+    paths: "{{ proxmox_terraform_dir }}"
+    patterns: "proxmox_*.tf"
+    contains: "{{ _proxmox_managed_header }}"
+  register: _proxmox_generated_files
+
+- name: 02-configure | Remove resource files whose variable is empty
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _proxmox_generated_files.files | map(attribute='path') }}"
+  when: lookup('ansible.builtin.vars', item | basename | splitext | first, default=[]) | length == 0

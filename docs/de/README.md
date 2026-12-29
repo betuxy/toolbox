@@ -16,6 +16,12 @@ Themen gruppiert.
 | [Rolle `graylog_setup`](roles/graylog_setup.md) | Graylog-Konfiguration als Code, PKI |
 | [Rolle `vector`](roles/vector.md) | Log-Versand mit Vector |
 
+## Virtualisierung
+
+| Dokument | Inhalt |
+|---|---|
+| [Rolle `proxmox`](roles/proxmox.md) | Proxmox-VE-Ressourcen als OpenTofu-Dateien |
+
 ## Installation
 
 ```bash

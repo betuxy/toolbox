@@ -1,0 +1,159 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for entry in proxmox_containers %}
+{% set ct = (proxmox_container_presets | selectattr('name', 'eq', entry.preset | d('')) | first | d({})) | combine(entry, recursive=True) %}
+{% set label = link.label(ct.tf_name | d(ct.name)) %}
+{% set node = ct.node | d(proxmox_container_node) %}
+{% set features = ct.features | d(proxmox_container_features) %}
+{% set init = ct.init | d({}) %}
+{% set timeouts = ct.timeouts | d({}) %}
+
+resource "proxmox_virtual_environment_container" "{{ label }}" {
+  node_name     = {{ node | to_json }}
+  started       = {{ ct.started | d(not ct.template | d(false)) | to_json }}
+  start_on_boot = {{ ct.on_boot | d(proxmox_container_on_boot) | to_json }}
+  unprivileged  = {{ ct.unprivileged | d(proxmox_container_unprivileged) | to_json }}
+{% if ct.tags is defined %}
+  tags = {{ ct.tags | sort | to_json }}
+{% endif %}
+{% if ct.pool is defined %}
+  pool_id = {{ link.pool(ct.pool) }}
+{% endif %}
+{% for key in ['vm_id', 'description', 'template', 'protection', 'environment_variables', 'hook_script_file_id', 'migrate',
+               'purge_on_destroy', 'delete_unreferenced_disks_on_destroy'] if key in ct %}
+  {{ key }} = {{ ct[key] | to_json }}
+{% endfor %}
+{% for key in ['clone', 'create', 'delete', 'migrate', 'update'] if key in timeouts %}
+  timeout_{{ key }} = {{ timeouts[key] | to_json }}
+{% endfor %}
+
+{% if ct.clone is defined %}
+  clone {
+    vm_id = {{ link.guest(ct.clone) }}
+    full  = {{ ct.clone_full | d(true) | to_json }}
+{% if ct.clone_datastore is defined %}
+    datastore_id = {{ link.storage(ct.clone_datastore) }}
+{% endif %}
+{% if ct.clone_node is defined %}
+    node_name = {{ ct.clone_node | to_json }}
+{% endif %}
+  }
+{% else %}
+  operating_system {
+    type             = {{ ct.os_type | d(proxmox_container_os_type) | to_json }}
+    template_file_id = {{ link.file(ct.image | d(proxmox_container_image)) }}
+  }
+{% endif %}
+
+  cpu {
+    cores = {{ ct.cpu_cores | d(proxmox_container_cpu_cores) | to_json }}
+{% for key in ['architecture', 'limit', 'units'] if ('cpu_' ~ key) in ct %}
+    {{ key }} = {{ ct['cpu_' ~ key] | to_json }}
+{% endfor %}
+  }
+
+  memory {
+    dedicated = {{ ct.memory | d(proxmox_container_memory) | to_json }}
+    swap      = {{ ct.swap | d(proxmox_container_swap) | to_json }}
+  }
+
+  disk {
+    datastore_id = {{ link.storage(ct.datastore | d(proxmox_container_datastore)) }}
+    size         = {{ ct.disk_size | d(proxmox_container_disk_size) | to_json }}
+{% for key in ['acl', 'mount_options', 'quota', 'replicate'] if ('disk_' ~ key) in ct %}
+    {{ key }} = {{ ct['disk_' ~ key] | to_json }}
+{% endfor %}
+  }
+{% if features %}
+
+  features {
+{% for key in ['nesting', 'keyctl', 'fuse', 'mknod', 'mount'] if key in features %}
+    {{ key }} = {{ features[key] | to_json }}
+{% endfor %}
+  }
+{% endif %}
+{% for network in ct.networks | d(proxmox_container_networks) %}
+
+  network_interface {
+    name     = {{ network.name | d('eth' ~ loop.index0) | to_json }}
+    bridge   = {{ link.bridge(network.bridge | d('vmbr0'), node) }}
+    firewall = {{ network.firewall | d(ct.firewall is defined) | to_json }}
+{% for key in ['vlan_id', 'mac_address', 'mtu', 'rate_limit', 'enabled', 'host_managed'] if key in network %}
+    {{ key }} = {{ network[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% for mount in ct.mounts | d([]) %}
+
+  mount_point {
+    volume = {{ link.storage(mount.volume) }}
+    path   = {{ mount.path | to_json }}
+{% for key in ['size', 'read_only', 'backup', 'shared', 'replicate', 'acl', 'quota', 'mount_options'] if key in mount %}
+    {{ key }} = {{ mount[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% for device in ct.devices | d([]) %}
+
+  device_passthrough {
+    path = {{ device.path | to_json }}
+{% for key in ['uid', 'gid', 'mode', 'deny_write'] if key in device %}
+    {{ key }} = {{ device[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% for idmap in ct.idmaps | d([]) %}
+
+  idmap {
+    type         = {{ idmap.type | to_json }}
+    container_id = {{ idmap.container_id | to_json }}
+    host_id      = {{ idmap.host_id | to_json }}
+    size         = {{ idmap.size | to_json }}
+  }
+{% endfor %}
+
+  initialization {
+    hostname = {{ ct.hostname | d(ct.name) | to_json }}
+{% if init.entrypoint is defined %}
+    entrypoint = {{ init.entrypoint | to_json }}
+{% endif %}
+{% include 'includes/guest_init.tf.j2' %}
+{% if init.root is defined %}
+
+    user_account {
+{% for key in ['keys', 'password'] if key in init.root %}
+      {{ key }} = {{ (init.root[key] if key != 'keys' else [init.root[key]] | flatten) | to_json }}
+{% endfor %}
+    }
+{% endif %}
+  }
+{# blocks with the same keys in YAML and in the provider #}
+{% for block, keys in {
+     'startup': ['order', 'up_delay', 'down_delay'],
+     'console': ['enabled', 'type', 'tty_count'],
+     'wait_for_ip': ['ipv4', 'ipv6', 'cidrs', 'interfaces', 'timeout'],
+   }.items() if ct[block] is defined %}
+
+  {{ block }} {
+{% for key in keys if key in ct[block] %}
+    {{ key }} = {{ ct[block][key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{# networks the guest may be attached to #}
+{% set auto_depends = [] %}
+{% if proxmox_sdn and proxmox_sdn.apply | d(true) %}
+{% set _ = auto_depends.append('proxmox_sdn_applier.apply') %}
+{% endif %}
+{% if ((proxmox_nodes | selectattr('name', 'eq', node) | list | first | d({})).network | d({})).apply_together | d(false) %}
+{% set _ = auto_depends.append('proxmox_network_applier.' ~ link.label(node) ~ '_apply') %}
+{% endif %}
+{% set meta = ct %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% set guest = ct %}
+{% set guest_type = 'ct' %}
+{% set guest_id_key = 'container_id' %}
+{% set guest_address = 'proxmox_virtual_environment_container.' ~ label %}
+{% include 'includes/guest_resources.tf.j2' %}
+{% endfor %}

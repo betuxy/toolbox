@@ -8,7 +8,7 @@ authors:
   - betuxy
 description: >-
   Roles and plugins for running self-hosted Linux infrastructure, including a
-  complete logging platform with Graylog and Vector
+  complete logging platform with Graylog and Vector, and Proxmox VE as code
 license:
   - MIT-0
 tags:
@@ -22,6 +22,8 @@ tags:
   - podman
   - mongodb
   - terraform
+  - opentofu
+  - proxmox
 dependencies:
   ansible.posix: ">=2.0.0"
   community.crypto: ">=3.0.0"

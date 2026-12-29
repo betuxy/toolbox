@@ -1,0 +1,40 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for mds in proxmox_ceph.mds | d([]) %}
+
+resource "proxmox_ceph_mds" "{{ link.label(mds.tf_name | d(mds.name)) }}" {
+  name      = {{ mds.name | to_json }}
+  node_name = {{ mds.node | d(proxmox_node_name) | to_json }}
+{% set meta, auto_depends = mds, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for pool in proxmox_ceph.pools | d([]) %}
+
+resource "proxmox_ceph_pool" "{{ link.label(pool.tf_name | d(pool.name)) }}" {
+  name      = {{ pool.name | to_json }}
+  node_name = {{ pool.node | d(proxmox_node_name) | to_json }}
+{% for key in ['application', 'size', 'min_size', 'pg_num', 'pg_num_min', 'pg_autoscale_mode', 'target_size',
+               'target_size_ratio', 'crush_rule', 'erasure_coding', 'force_destroy'] if key in pool %}
+  {{ key }} = {{ pool[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = pool, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for filesystem in proxmox_ceph.filesystems | d([]) %}
+
+resource "proxmox_ceph_fs" "{{ link.label(filesystem.tf_name | d(filesystem.name)) }}" {
+  name      = {{ filesystem.name | to_json }}
+  node_name = {{ filesystem.node | d(proxmox_node_name) | to_json }}
+{% for key in ['pg_num', 'data_pool', 'metadata_pool'] if key in filesystem %}
+  {{ key }} = {{ filesystem[key] | to_json }}
+{% endfor %}
+{# a filesystem needs a running metadata server #}
+{% set meta, auto_depends = filesystem, [] %}
+{% for mds in proxmox_ceph.mds | d([]) %}
+{% set _ = auto_depends.append('proxmox_ceph_mds.' ~ link.label(mds.tf_name | d(mds.name))) %}
+{% endfor %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}

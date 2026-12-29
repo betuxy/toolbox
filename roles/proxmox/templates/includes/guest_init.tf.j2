@@ -1,0 +1,23 @@
+{# DNS and IP configuration of one VM or container. Expects: init #}
+{% if init.dns_servers is defined or init.dns_domain is defined %}
+
+    dns {
+{% for key in ['servers', 'domain'] if ('dns_' ~ key) in init %}
+      {{ key }} = {{ init['dns_' ~ key] | to_json }}
+{% endfor %}
+    }
+{% endif %}
+{# one ip_config per network, in the same order #}
+{% for ip in [init.ip_config | d([])] | flatten %}
+
+    ip_config {
+{% for version in ['ipv4', 'ipv6'] if (version ~ '_addr') in ip %}
+      {{ version }} {
+        address = {{ ip[version ~ '_addr'] | to_json }}
+{% if (version ~ '_gw') in ip %}
+        gateway = {{ ip[version ~ '_gw'] | to_json }}
+{% endif %}
+      }
+{% endfor %}
+    }
+{% endfor %}

@@ -1,0 +1,11 @@
+---
+driver:
+  name: podman
+platforms:
+  - name: proxmox-debian13
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+provisioner:
+  name: ansible
+verifier:
+  name: ansible

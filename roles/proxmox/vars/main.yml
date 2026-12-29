@@ -1,0 +1,17 @@
+---
+# Every variable listed here is rendered by templates/<variable>.tf.j2
+_proxmox_resources:
+  - proxmox_cluster
+  - proxmox_access
+  - proxmox_pools
+  - proxmox_nodes
+  - proxmox_sdn
+  - proxmox_storages
+  - proxmox_ceph
+  - proxmox_files
+  - proxmox_vms
+  - proxmox_containers
+  - proxmox_cloned_vms
+
+# First line of every generated file; the role only removes files that carry it.
+_proxmox_managed_header: "# Managed by Ansible role proxmox - manual changes will be overwritten"

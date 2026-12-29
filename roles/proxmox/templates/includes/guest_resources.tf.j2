@@ -1,0 +1,51 @@
+{# Resources that belong to one VM or container: firewall, HA, replication, permissions.
+   Expects: guest, label, guest_type (vm or ct), guest_id_key, guest_address #}
+{% import 'includes/links.j2' as link with context %}
+{% set guest_id = '${' ~ guest_address ~ '.vm_id}' %}
+{% if guest.firewall is defined %}
+{% set firewall = guest.firewall %}
+{% set firewall_label = guest_type ~ '_' ~ label %}
+{% set firewall_scope = ['node_name = ' ~ guest_address ~ '.node_name', guest_id_key ~ ' = ' ~ guest_address ~ '.vm_id'] %}
+
+resource "proxmox_virtual_environment_firewall_options" "{{ firewall_label }}" {
+{% for line in firewall_scope %}
+  {{ line }}
+{% endfor %}
+  enabled       = {{ firewall.enabled | d(true) | to_json }}
+  input_policy  = {{ firewall.input_policy | d(proxmox_guest_firewall_input_policy) | to_json }}
+  output_policy = {{ firewall.output_policy | d(proxmox_guest_firewall_output_policy) | to_json }}
+{% for key in ['dhcp', 'ndp', 'radv', 'ipfilter', 'macfilter', 'log_level_in', 'log_level_out'] if key in firewall %}
+  {{ key }} = {{ firewall[key] | to_json }}
+{% endfor %}
+}
+{% include 'includes/firewall.tf.j2' %}
+{% endif %}
+{% if guest.ha is defined %}
+
+resource "proxmox_haresource" "{{ guest_type }}_{{ label }}" {
+  resource_id = "{{ guest_type }}:{{ guest_id }}"
+  state       = {{ guest.ha.state | d('started') | to_json }}
+{% if guest.ha.group is defined %}
+  group = {{ link.ha_group(guest.ha.group) }}
+{% endif %}
+{% for key in ['max_restart', 'max_relocate', 'failback', 'auto_rebalance', 'comment'] if key in guest.ha %}
+  {{ key }} = {{ guest.ha[key] | to_json }}
+{% endfor %}
+}
+{% endif %}
+{% for job in guest.replication | d([]) %}
+
+resource "proxmox_replication" "{{ guest_type }}_{{ label }}_{{ loop.index0 }}" {
+  id     = "{{ guest_id }}-{{ loop.index0 }}"
+  target = {{ job.target | to_json }}
+  type   = {{ job.type | d('local') | to_json }}
+{% for key in ['schedule', 'rate', 'disable', 'comment'] if key in job %}
+  {{ key }} = {{ job[key] | to_json }}
+{% endfor %}
+}
+{% endfor %}
+{% set acls = guest.acls | d([]) %}
+{% set acl_label = guest_type ~ '_' ~ label %}
+{% set acl_path = '"/vms/' ~ guest_id ~ '"' %}
+{% set acl_subject = none %}
+{% include 'includes/acls.tf.j2' %}

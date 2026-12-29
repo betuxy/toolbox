@@ -1,0 +1,12 @@
+{{ _proxmox_managed_header }}
+
+terraform {
+  required_version = {{ proxmox_tofu_version | to_json }}
+
+  required_providers {
+    proxmox = {
+      source  = "bpg/proxmox"
+      version = {{ proxmox_provider_version | to_json }}
+    }
+  }
+}

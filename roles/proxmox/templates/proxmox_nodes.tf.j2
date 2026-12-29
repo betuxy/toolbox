@@ -1,0 +1,179 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for node in proxmox_nodes %}
+{% set label = link.label(node.name) %}
+{% set node_name = 'node_name = ' ~ node.name | to_json %}
+{% if node.description is defined %}
+
+resource "proxmox_node_config" "{{ label }}" {
+  {{ node_name }}
+  description = {{ node.description | trim | to_json }}
+}
+{% endif %}
+{% if node.dns is defined %}
+
+resource "proxmox_virtual_environment_dns" "{{ label }}" {
+  {{ node_name }}
+  domain  = {{ node.dns.domain | to_json }}
+  servers = {{ node.dns.servers | to_json }}
+}
+{% endif %}
+{# manages the complete /etc/hosts of the node #}
+{% if node.hosts is defined %}
+
+resource "proxmox_virtual_environment_hosts" "{{ label }}" {
+  {{ node_name }}
+{% for host in node.hosts %}
+
+  entry {
+    address   = {{ host.address | to_json }}
+    hostnames = {{ [host.hostnames] | flatten | to_json }}
+  }
+{% endfor %}
+}
+{% endif %}
+{% if node.time_zone is defined %}
+
+resource "proxmox_virtual_environment_time" "{{ label }}" {
+  {{ node_name }}
+  time_zone = {{ node.time_zone | to_json }}
+}
+{% endif %}
+{% if node.certificate is defined %}
+
+resource "proxmox_virtual_environment_certificate" "{{ label }}" {
+  {{ node_name }}
+{% for key in ['certificate', 'certificate_chain', 'private_key', 'overwrite'] if key in node.certificate %}
+  {{ key }} = {{ node.certificate[key] | to_json }}
+{% endfor %}
+}
+{% endif %}
+{% if node.acme is defined %}
+
+resource "proxmox_acme_certificate" "{{ label }}" {
+  {{ node_name }}
+  account = {{ link.acme_account(node.acme.account) }}
+{% if node.acme.force is defined %}
+  force = {{ node.acme.force | to_json }}
+{% endif %}
+  domains = [
+{% for domain in node.acme.domains %}
+    {
+      domain = {{ (domain.domain if domain is mapping else domain) | to_json }}
+{% if domain is mapping and domain.plugin is defined %}
+      plugin = {{ link.acme_plugin(domain.plugin) }}
+{% endif %}
+{% if domain is mapping and domain.alias is defined %}
+      alias = {{ domain.alias | to_json }}
+{% endif %}
+    },
+{% endfor %}
+  ]
+}
+{% endif %}
+{% set repositories = node.repositories | d({}) %}
+{% for handle in repositories.standard | d([]) %}
+
+resource "proxmox_apt_standard_repository" "{{ link.label(label ~ '_' ~ handle) }}" {
+  node   = {{ node.name | to_json }}
+  handle = {{ handle | to_json }}
+}
+{% endfor %}
+{% for repository in repositories.files | d([]) %}
+
+resource "proxmox_apt_repository" "{{ link.label(label ~ '_' ~ repository.file_path ~ '_' ~ repository.index | d(0)) }}" {
+  node      = {{ node.name | to_json }}
+  file_path = {{ repository.file_path | to_json }}
+  index     = {{ repository.index | d(0) | to_json }}
+  enabled   = {{ repository.enabled | d(true) | to_json }}
+}
+{% endfor %}
+{% for pool in node.zfs_pools | d([]) %}
+
+resource "proxmox_node_disk_zfs" "{{ link.label(label ~ '_' ~ pool.name) }}" {
+  {{ node_name }}
+  name      = {{ pool.name | to_json }}
+  raidlevel = {{ pool.raidlevel | to_json }}
+  devices   = {{ pool.devices | to_json }}
+{% for key in ['ashift', 'compression', 'draid_config', 'add_storage', 'cleanup_config', 'cleanup_disks'] if key in pool %}
+  {{ key }} = {{ pool[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = pool, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% if node.firewall is defined %}
+{% set firewall = node.firewall %}
+
+resource "proxmox_node_firewall" "{{ label }}" {
+  {{ node_name }}
+{% for key in ['enabled', 'nftables', 'ndp', 'nosmurfs', 'smurf_log_level', 'tcpflags', 'tcp_flags_log_level',
+               'log_level_in', 'log_level_out', 'log_level_forward', 'nf_conntrack_allow_invalid', 'nf_conntrack_max',
+               'nf_conntrack_tcp_timeout_established'] if key in firewall %}
+  {{ key }} = {{ firewall[key] | to_json }}
+{% endfor %}
+}
+{% set firewall_label = 'node_' ~ label %}
+{% set firewall_scope = [node_name] %}
+{% include 'includes/firewall.tf.j2' %}
+{% endif %}
+{# --- network ---
+   Each interface is applied at once, or all together if network.apply_together is set. #}
+{% set network = node.network | d({}) %}
+{% set together = network.apply_together | d(false) %}
+{% set address_keys = ['address', 'gateway', 'address6', 'gateway6'] %}
+{% set interfaces = {
+     'bonds': ('proxmox_network_linux_bond', address_keys + ['slaves', 'bond_mode', 'bond_primary', 'bond_xmit_hash_policy', 'mtu', 'autostart', 'comment']),
+     'bridges': ('proxmox_network_linux_bridge', address_keys + ['ports', 'vlan_aware', 'vids', 'mtu', 'autostart', 'comment']),
+     'vlans': ('proxmox_network_linux_vlan', address_keys + ['interface', 'vlan', 'mtu', 'autostart', 'comment']),
+     'ovs_bridges': ('proxmox_network_ovs_bridge', address_keys + ['ports', 'ovs_options', 'mtu', 'autostart', 'comment']),
+     'ovs_bonds': ('proxmox_network_ovs_bond', ['ovs_bridge', 'slaves', 'bond_mode', 'ovs_tag', 'ovs_options', 'mtu', 'comment']),
+     'ovs_intports': ('proxmox_network_ovs_intport', address_keys + ['ovs_bridge', 'ovs_tag', 'ovs_options', 'mtu', 'comment']),
+   } %}
+{# what has to exist first, e.g. a bond before the bridge on top of it #}
+{% set needs = {'bridges': ['bonds'], 'vlans': ['bonds', 'bridges'], 'ovs_bonds': ['ovs_bridges'], 'ovs_intports': ['ovs_bridges']} %}
+{% set all_interfaces = [] %}
+{% if together %}
+
+resource "proxmox_network_applier" "{{ label }}_finalizer" {
+  {{ node_name }}
+  on_create = false
+}
+{% endif %}
+{% for kind, (type, keys) in interfaces.items() %}
+{% for interface in network[kind] | d([]) %}
+{% set interface_label = link.label(label ~ '_' ~ interface.name) %}
+{% set _ = all_interfaces.append(type ~ '.' ~ interface_label) %}
+
+resource "{{ type }}" "{{ interface_label }}" {
+  {{ node_name }}
+  name = {{ interface.name | to_json }}
+{% if together or interface.reload is defined %}
+  reload = {{ (false if together else interface.reload) | to_json }}
+{% endif %}
+{% for key in keys + ['timeout_reload'] if key in interface %}
+  {{ key }} = {{ interface[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = interface, (['proxmox_network_applier.' ~ label ~ '_finalizer'] if together else []) %}
+{% for needed in needs[kind] | d([]) %}
+{% for other in network[needed] | d([]) %}
+{% set _ = auto_depends.append(interfaces[needed][0] ~ '.' ~ link.label(label ~ '_' ~ other.name)) %}
+{% endfor %}
+{% endfor %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% endfor %}
+{% if together %}
+
+resource "proxmox_network_applier" "{{ label }}_apply" {
+  {{ node_name }}
+  on_destroy = false
+{% for key in ['timeout_reload', 'triggers'] if key in network %}
+  {{ key }} = {{ network[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = {'lifecycle': {'replace_triggered_by': all_interfaces}}, all_interfaces %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endif %}
+{% endfor %}

@@ -1,0 +1,70 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for cloned_vm in proxmox_cloned_vms %}
+
+resource "proxmox_cloned_vm" "{{ link.label(cloned_vm.tf_name | d(cloned_vm.name)) }}" {
+  name = {{ cloned_vm.name | to_json }}
+{# dict with: bandwidth_limit, full, pool_id, retries, snapshot_name, source_node_name, source_vm_id*, target_datastore, target_format #}
+  clone = {{ cloned_vm.clone | to_json }}
+  node_name = {{ cloned_vm.node | d(proxmox_node_name) | to_json }}
+{% if cloned_vm.cdrom is defined %}
+{# dict of dicts with: file_id #}
+  cdrom = {{ cloned_vm.cdrom | to_json }}
+{% endif %}
+{% if cloned_vm.cpu is defined %}
+{# dict with: affinity, architecture, cores, flags, limit, numa, sockets, type, units, vcpus #}
+  cpu = {{ cloned_vm.cpu | to_json }}
+{% endif %}
+{% if cloned_vm.delete is defined %}
+{# dict with: disk, network #}
+  delete = {{ cloned_vm.delete | to_json }}
+{% endif %}
+{% if cloned_vm.delete_unreferenced_disks_on_destroy is defined %}
+  delete_unreferenced_disks_on_destroy = {{ cloned_vm.delete_unreferenced_disks_on_destroy | to_json }}
+{% endif %}
+{% if cloned_vm.description is defined %}
+  description = {{ cloned_vm.description | to_json }}
+{% endif %}
+{% if cloned_vm.disk is defined %}
+{# dict of dicts with: aio, backup, cache, datastore_id, discard, file, format, import_from, iothread, media, replicate, serial, size_gb, ssd #}
+  disk = {{ cloned_vm.disk | to_json }}
+{% endif %}
+{% if cloned_vm.id is defined %}
+  id = {{ cloned_vm.id | to_json }}
+{% endif %}
+{% if cloned_vm.memory is defined %}
+{# dict with: balloon, hugepages, keep_hugepages, shares, size #}
+  memory = {{ cloned_vm.memory | to_json }}
+{% endif %}
+{% if cloned_vm.network is defined %}
+{# dict of dicts with: bridge, firewall, link_down, mac_address, model, mtu, queues, rate_limit, tag, trunks #}
+  network = {{ cloned_vm.network | to_json }}
+{% endif %}
+{% if cloned_vm.purge_on_destroy is defined %}
+  purge_on_destroy = {{ cloned_vm.purge_on_destroy | to_json }}
+{% endif %}
+{% if cloned_vm.rng is defined %}
+{# dict with: max_bytes, period, source #}
+  rng = {{ cloned_vm.rng | to_json }}
+{% endif %}
+{% if cloned_vm.started is defined %}
+  started = {{ cloned_vm.started | to_json }}
+{% endif %}
+{% if cloned_vm.stop_on_destroy is defined %}
+  stop_on_destroy = {{ cloned_vm.stop_on_destroy | to_json }}
+{% endif %}
+{% if cloned_vm.tags is defined %}
+  tags = {{ cloned_vm.tags | to_json }}
+{% endif %}
+{% if cloned_vm.timeouts is defined %}
+{# dict with: create, delete, read, update #}
+  timeouts = {{ cloned_vm.timeouts | to_json }}
+{% endif %}
+{% if cloned_vm.vga is defined %}
+{# dict with: clipboard, memory, type #}
+  vga = {{ cloned_vm.vga | to_json }}
+{% endif %}
+{% set meta, auto_depends = cloned_vm, [] %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}

@@ -1,0 +1,291 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{% for entry in proxmox_vms %}
+{% set vm = (proxmox_vm_presets | selectattr('name', 'eq', entry.preset | d('')) | first | d({})) | combine(entry, recursive=True) %}
+{% set label = link.label(vm.tf_name | d(vm.name)) %}
+{% set node = vm.node | d(proxmox_vm_node) %}
+{# these may be given in short form, e.g. `agent: true` or `vga: std` #}
+{% set agent = vm.agent | d(proxmox_vm_agent) %}
+{% set agent = agent if agent is mapping else {'enabled': agent} %}
+{% set vga = vm.vga | d({}) %}
+{% set vga = vga if vga is mapping else {'type': vga} %}
+{% set cdrom = vm.cdrom | d({}) %}
+{% set cdrom = cdrom if cdrom is mapping else {'file_id': cdrom} %}
+{% set serial = vm.serial | d(proxmox_vm_serial) %}
+{% set serial = (['socket'] if serial else []) if serial is boolean else serial %}
+{% set timeouts = vm.timeouts | d({}) %}
+
+resource "proxmox_virtual_environment_vm" "{{ label }}" {
+  name            = {{ vm.name | to_json }}
+  node_name       = {{ node | to_json }}
+  started         = {{ vm.started | d(not (vm.template | d(false) or vm.bootstrap is defined)) | to_json }}
+  on_boot         = {{ vm.on_boot | d(proxmox_vm_on_boot) | to_json }}
+  stop_on_destroy = {{ vm.stop_on_destroy | d(proxmox_vm_stop_on_destroy) | to_json }}
+  scsi_hardware   = {{ vm.scsi_hardware | d(proxmox_vm_scsi_hardware) | to_json }}
+  machine         = {{ vm.machine | d(proxmox_vm_machine) | to_json }}
+  bios            = {{ vm.bios | d(proxmox_vm_bios) | to_json }}
+{% if vm.tags is defined %}
+  tags = {{ vm.tags | sort | to_json }}
+{% endif %}
+{% if vm.pool is defined %}
+  pool_id = {{ link.pool(vm.pool) }}
+{% endif %}
+{% for key in ['vm_id', 'description', 'template', 'protection', 'boot_order', 'acpi', 'hotplug', 'keyboard_layout',
+               'kvm_arguments', 'hook_script_file_id', 'tablet_device', 'migrate', 'reboot', 'reboot_after_update',
+               'purge_on_destroy', 'delete_unreferenced_disks_on_destroy'] if key in vm %}
+  {{ key }} = {{ vm[key] | to_json }}
+{% endfor %}
+{% for key in ['clone', 'create', 'migrate', 'reboot', 'shutdown_vm', 'start_vm', 'stop_vm'] if key in timeouts %}
+  timeout_{{ key }} = {{ timeouts[key] | to_json }}
+{% endfor %}
+{% if vm.clone is defined %}
+
+  clone {
+    vm_id = {{ link.guest(vm.clone) }}
+    full  = {{ vm.clone_full | d(true) | to_json }}
+{% if vm.clone_datastore is defined %}
+    datastore_id = {{ link.storage(vm.clone_datastore) }}
+{% endif %}
+{% if vm.clone_node is defined %}
+    node_name = {{ vm.clone_node | to_json }}
+{% endif %}
+{% if vm.clone_retries is defined %}
+    retries = {{ vm.clone_retries | to_json }}
+{% endif %}
+  }
+{% endif %}
+
+  operating_system {
+    type = {{ vm.os_type | d(proxmox_vm_os_type) | to_json }}
+  }
+
+  agent {
+    enabled = {{ agent.enabled | d(true) | to_json }}
+{% for key in ['timeout', 'trim', 'type'] if key in agent %}
+    {{ key }} = {{ agent[key] | to_json }}
+{% endfor %}
+{% if agent.wait_for_ip is defined %}
+
+    wait_for_ip {
+{% for key in ['disabled', 'ipv4', 'ipv6', 'cidrs', 'interfaces'] if key in agent.wait_for_ip %}
+      {{ key }} = {{ agent.wait_for_ip[key] | to_json }}
+{% endfor %}
+    }
+{% endif %}
+  }
+
+  cpu {
+    cores   = {{ vm.cpu_cores | d(proxmox_vm_cpu_cores) | to_json }}
+    sockets = {{ vm.cpu_sockets | d(proxmox_vm_cpu_sockets) | to_json }}
+    type    = {{ vm.cpu_type | d(proxmox_vm_cpu_type) | to_json }}
+    numa    = {{ vm.cpu_numa | d(vm.numa is defined) | to_json }}
+{% for key in ['flags', 'limit', 'units', 'affinity', 'architecture', 'hotplugged'] if ('cpu_' ~ key) in vm %}
+    {{ key }} = {{ vm['cpu_' ~ key] | to_json }}
+{% endfor %}
+  }
+{% for numa in vm.numa | d([]) %}
+
+  numa {
+    device = {{ numa.device | d('numa' ~ loop.index0) | to_json }}
+{% for key in ['cpus', 'memory', 'hostnodes', 'policy'] if key in numa %}
+    {{ key }} = {{ numa[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+
+  memory {
+    dedicated = {{ vm.memory | d(proxmox_vm_memory) | to_json }}
+{% if vm.memory_balloon is defined %}
+    floating = {{ vm.memory_balloon | to_json }}
+{% endif %}
+{% for key in ['shared', 'hugepages', 'keep_hugepages'] if ('memory_' ~ key) in vm %}
+    {{ key }} = {{ vm['memory_' ~ key] | to_json }}
+{% endfor %}
+  }
+{% for disk in vm.disks | d([]) %}
+
+  disk {
+    interface    = {{ disk.interface | d('scsi' ~ loop.index0) | to_json }}
+    datastore_id = {{ link.storage(disk.datastore | d(proxmox_vm_datastore)) }}
+    size         = {{ disk.size | to_json }}
+    discard      = {{ disk.discard | d(proxmox_vm_disk_discard) | to_json }}
+    ssd          = {{ disk.ssd | d(proxmox_vm_disk_ssd) | to_json }}
+    iothread     = {{ disk.iothread | d(proxmox_vm_disk_iothread) | to_json }}
+{% for key in ['import_from', 'file_id'] if key in disk %}
+    {{ key }} = {{ link.file(disk[key]) }}
+{% endfor %}
+{% for key in ['file_format', 'path_in_datastore', 'cache', 'aio', 'queues', 'backup',
+               'replicate', 'serial'] if key in disk %}
+    {{ key }} = {{ disk[key] | to_json }}
+{% endfor %}
+{% if disk.speed is defined %}
+
+    speed {
+{% for key in ['read', 'read_burstable', 'write', 'write_burstable', 'iops_read', 'iops_read_burstable', 'iops_write',
+               'iops_write_burstable'] if key in disk.speed %}
+      {{ key }} = {{ disk.speed[key] | to_json }}
+{% endfor %}
+    }
+{% endif %}
+  }
+{% endfor %}
+{% for network in vm.networks | d(proxmox_vm_networks) %}
+
+  network_device {
+    bridge   = {{ link.bridge(network.bridge | d('vmbr0'), node) }}
+    model    = {{ network.model | d('virtio') | to_json }}
+    firewall = {{ network.firewall | d(vm.firewall is defined) | to_json }}
+{% if network.trunks is defined %}
+    trunks = {{ [network.trunks] | flatten | join(';') | to_json }}
+{% endif %}
+{% for key in ['vlan_id', 'mac_address', 'mtu', 'queues', 'rate_limit', 'disconnected', 'enabled'] if key in network %}
+    {{ key }} = {{ network[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% if vm.init is defined %}
+
+  initialization {
+    datastore_id = {{ link.storage(vm.init.datastore | d(proxmox_vm_datastore)) }}
+{% for key in ['interface', 'type', 'file_format', 'upgrade'] if key in vm.init %}
+    {{ key }} = {{ vm.init[key] | to_json }}
+{% endfor %}
+{% for key in ['user_data', 'vendor_data', 'network_data', 'meta_data'] if key in vm.init %}
+    {{ key }}_file_id = {{ link.file(vm.init[key]) }}
+{% endfor %}
+{% set init = vm.init %}
+{% include 'includes/guest_init.tf.j2' %}
+{% if vm.init.user is defined %}
+
+    user_account {
+{% for key, name in {'name': 'username', 'keys': 'keys', 'password': 'password'}.items() if key in vm.init.user %}
+      {{ name }} = {{ (vm.init.user[key] if key != 'keys' else [vm.init.user[key]] | flatten) | to_json }}
+{% endfor %}
+    }
+{% endif %}
+  }
+{% endif %}
+{% for device in serial %}
+
+  serial_device {
+    device = {{ device | to_json }}
+  }
+{% endfor %}
+{% if vga %}
+
+  vga {
+{% for key in ['type', 'memory', 'clipboard'] if key in vga %}
+    {{ key }} = {{ vga[key] | to_json }}
+{% endfor %}
+  }
+{% endif %}
+{% if cdrom %}
+
+  cdrom {
+    file_id = {{ link.file(cdrom.file_id | d('none')) }}
+{% if cdrom.interface is defined %}
+    interface = {{ cdrom.interface | to_json }}
+{% endif %}
+  }
+{% endif %}
+{% if vm.bios | d(proxmox_vm_bios) == 'ovmf' %}
+
+  efi_disk {
+    datastore_id      = {{ link.storage(vm.efi_datastore | d(proxmox_vm_datastore)) }}
+    type              = {{ vm.efi_type | d('4m') | to_json }}
+    pre_enrolled_keys = {{ vm.secure_boot | d(false) | to_json }}
+{% if vm.efi_file_format is defined %}
+    file_format = {{ vm.efi_file_format | to_json }}
+{% endif %}
+  }
+{% endif %}
+{% if vm.tpm | d(false) %}
+
+  tpm_state {
+    datastore_id = {{ link.storage(vm.tpm_datastore | d(proxmox_vm_datastore)) }}
+    version      = {{ vm.tpm_version | d('v2.0') | to_json }}
+  }
+{% endif %}
+{% for pci in vm.pci_devices | d([]) %}
+
+  hostpci {
+    device = {{ pci.device | d('hostpci' ~ loop.index0) | to_json }}
+{% if pci.mapping is defined %}
+    mapping = {{ link.mapping('pci', pci.mapping) }}
+{% endif %}
+{% for key in ['id', 'mdev', 'pcie', 'rombar', 'rom_file', 'xvga'] if key in pci %}
+    {{ key }} = {{ pci[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% for usb in vm.usb_devices | d([]) %}
+
+  usb {
+{% if usb.mapping is defined %}
+    mapping = {{ link.mapping('usb', usb.mapping) }}
+{% endif %}
+{% for key in ['host', 'usb3'] if key in usb %}
+    {{ key }} = {{ usb[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{% for share in vm.virtiofs | d([]) %}
+
+  virtiofs {
+    mapping = {{ link.mapping('dir', share.mapping) }}
+{% for key in ['cache', 'direct_io', 'expose_acl', 'expose_xattr'] if key in share %}
+    {{ key }} = {{ share[key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{# blocks with the same keys in YAML and in the provider #}
+{% for block, keys in {
+     'startup': ['order', 'up_delay', 'down_delay'],
+     'smbios': ['uuid', 'family', 'manufacturer', 'product', 'serial', 'sku', 'version'],
+     'rng': ['source', 'max_bytes', 'period'],
+     'watchdog': ['enabled', 'model', 'action'],
+     'audio_device': ['enabled', 'device', 'driver'],
+     'amd_sev': ['type', 'allow_smt', 'kernel_hashes', 'no_debug', 'no_key_sharing'],
+   }.items() if vm[block] is defined %}
+
+  {{ block }} {
+{% for key in keys if key in vm[block] %}
+    {{ key }} = {{ vm[block][key] | to_json }}
+{% endfor %}
+  }
+{% endfor %}
+{# networks the guest may be attached to #}
+{% set auto_depends = [] %}
+{% if proxmox_sdn and proxmox_sdn.apply | d(true) %}
+{% set _ = auto_depends.append('proxmox_sdn_applier.apply') %}
+{% endif %}
+{% if ((proxmox_nodes | selectattr('name', 'eq', node) | list | first | d({})).network | d({})).apply_together | d(false) %}
+{% set _ = auto_depends.append('proxmox_network_applier.' ~ link.label(node) ~ '_apply') %}
+{% endif %}
+{% set meta = vm %}
+{% if vm.bootstrap is defined %}
+{# the bootstrap starts the VM, so OpenTofu must not stop it again #}
+{% set meta = vm | combine({'lifecycle': {'ignore_changes': (vm.lifecycle | d({})).ignore_changes | d([]) + ['started']}}, recursive=True) %}
+{% endif %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% if vm.bootstrap is defined %}
+
+resource "proxmox_cloudinit_bootstrap" "{{ label }}" {
+  vm_id        = proxmox_virtual_environment_vm.{{ label }}.vm_id
+  datastore_id = {{ link.storage(vm.bootstrap.datastore | d(proxmox_file_datastore)) }}
+{% for key in ['user_data', 'vendor_data', 'network_config', 'meta_data', 'file_name', 'interface', 'timeout', 'wait_for'] if key in vm.bootstrap %}
+  {{ key }} = {{ vm.bootstrap[key] | to_json }}
+{% endfor %}
+
+  lifecycle {
+    replace_triggered_by = [proxmox_virtual_environment_vm.{{ label }}.id]
+  }
+}
+{% endif %}
+{% set guest = vm %}
+{% set guest_type = 'vm' %}
+{% set guest_id_key = 'vm_id' %}
+{% set guest_address = 'proxmox_virtual_environment_vm.' ~ label %}
+{% include 'includes/guest_resources.tf.j2' %}
+{% endfor %}

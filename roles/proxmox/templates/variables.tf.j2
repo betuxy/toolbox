@@ -1,0 +1,20 @@
+{{ _proxmox_managed_header }}
+
+variable "proxmox_token_secret" {
+  description = "Secret of the API token {{ proxmox_api_token_id }} (set TF_VAR_proxmox_token_secret)"
+  type        = string
+  sensitive   = true
+}
+{% for variable in proxmox_tofu_variables %}
+
+variable "{{ variable.name }}" {
+  type      = {{ variable.type | d('string') }}
+  sensitive = {{ variable.sensitive | d(true) | to_json }}
+{% if variable.description is defined %}
+  description = {{ variable.description | to_json }}
+{% endif %}
+{% if variable.default is defined %}
+  default = {{ variable.default | to_json }}
+{% endif %}
+}
+{% endfor %}

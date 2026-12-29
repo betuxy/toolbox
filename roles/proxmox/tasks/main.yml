@@ -1,0 +1,8 @@
+---
+- name: Main | Import pre-flight checks
+  ansible.builtin.import_tasks: 00-checks.yml
+
+- name: Main | Import OpenTofu file rendering
+  ansible.builtin.import_tasks: 02-configure.yml
+  delegate_to: "{{ proxmox_delegate_to }}"
+  become: false

@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: proxmox
+  namespace: betuxy
+  author: betuxy
+  description: Render Proxmox VE resources defined in YAML to OpenTofu files
+  license: MIT-0
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags:
+    - proxmox
+    - opentofu
+    - terraform
+dependencies: []

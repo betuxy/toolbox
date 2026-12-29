@@ -1,0 +1,72 @@
+{{ _proxmox_managed_header }}
+{% import 'includes/links.j2' as link with context %}
+{# a network reload or firewall change would interrupt a running download #}
+{% set after = [] %}
+{% for node in proxmox_nodes if (node.network | d({})).apply_together | d(false) %}
+{% set _ = after.append('proxmox_network_applier.' ~ link.label(node.name) ~ '_apply') %}
+{% endfor %}
+{% if proxmox_sdn and proxmox_sdn.apply | d(true) %}
+{% set _ = after.append('proxmox_sdn_applier.apply') %}
+{% endif %}
+{% if (proxmox_cluster.firewall | d({})).enabled is defined %}
+{% set _ = after.append('proxmox_virtual_environment_cluster_firewall.cluster') %}
+{% endif %}
+{% for file in proxmox_files.downloads | d([]) %}
+
+resource "proxmox_download_file" "{{ link.label(file.tf_name | d(file.name)) }}" {
+  node_name    = {{ file.node | d(proxmox_node_name) | to_json }}
+  datastore_id = {{ link.storage(file.datastore | d(proxmox_file_datastore)) }}
+  content_type = {{ file.content_type | d('import') | to_json }}
+  url          = {{ file.url | to_json }}
+{% for key in ['file_name', 'checksum', 'checksum_algorithm', 'decompression_algorithm', 'verify', 'overwrite',
+               'overwrite_unmanaged', 'upload_timeout'] if key in file %}
+  {{ key }} = {{ file[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = file, after %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for file in proxmox_files.oci_images | d([]) %}
+
+resource "proxmox_oci_image" "{{ link.label(file.tf_name | d(file.name)) }}" {
+  node_name    = {{ file.node | d(proxmox_node_name) | to_json }}
+  datastore_id = {{ link.storage(file.datastore | d(proxmox_file_datastore)) }}
+  reference    = {{ file.reference | to_json }}
+{% for key in ['file_name', 'overwrite', 'overwrite_unmanaged', 'upload_timeout'] if key in file %}
+  {{ key }} = {{ file[key] | to_json }}
+{% endfor %}
+{% set meta, auto_depends = file, after %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
+{% for file in proxmox_files.uploads | d([]) %}
+
+resource "proxmox_virtual_environment_file" "{{ link.label(file.tf_name | d(file.name)) }}" {
+  node_name    = {{ file.node | d(proxmox_node_name) | to_json }}
+  datastore_id = {{ link.storage(file.datastore | d(proxmox_file_datastore)) }}
+  content_type = {{ file.content_type | d('snippets') | to_json }}
+{% for key in ['file_mode', 'overwrite', 'timeout_upload', 'upload_mode'] if key in file %}
+  {{ key }} = {{ file[key] | to_json }}
+{% endfor %}
+{% if file.data is defined %}
+
+  source_raw {
+    data      = {{ file.data | to_json }}
+    file_name = {{ file.file_name | d(file.name) | to_json }}
+{% if file.resize is defined %}
+    resize = {{ file.resize | to_json }}
+{% endif %}
+  }
+{% else %}
+
+  source_file {
+    path = {{ file.path | to_json }}
+{% for key in ['file_name', 'checksum', 'insecure', 'min_tls', 'changed'] if key in file %}
+    {{ key }} = {{ file[key] | to_json }}
+{% endfor %}
+  }
+{% endif %}
+{% set meta, auto_depends = file, after %}
+{% include 'includes/meta.tf.j2' %}
+}
+{% endfor %}
